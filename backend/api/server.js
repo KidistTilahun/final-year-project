@@ -94,7 +94,7 @@ app.use(
         upgradeInsecureRequests: [],
       },
     },
-    hsts: {
+    strictTransportSecurity: {
       maxAge: 31536000, // 1 year
       includeSubDomains: true,
       preload: true,
@@ -107,11 +107,6 @@ app.use(
     noSniff: true,
     xssFilter: true,
     originAgentCluster: true,
-    strictTransportSecurity: {
-      maxAge: 31536000,
-      includeSubDomains: true,
-      preload: true,
-    },
     ieNoOpen: true,
     dnsPrefetchControl: { allow: false },
     frameguard: { action: 'deny' },
