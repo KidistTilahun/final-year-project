@@ -1011,8 +1011,8 @@ router.post('/students', async (req, res) => {
     await ensureContractsTable(client);
 
     const existing = await client.query(
-      'SELECT student_id FROM public.students WHERE student_number = $1 OR email = $2 LIMIT 1',
-      [student_number, email]
+      'SELECT student_id FROM public.students WHERE student_number = $1 LIMIT 1',
+      [student_number]
     );
 
     if (existing.rows.length > 0) {
