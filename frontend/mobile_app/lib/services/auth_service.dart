@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 
@@ -30,21 +31,37 @@ class AuthService {
     if (user == null) return;
 
     try {
+      await FirebaseMessaging.instance.requestPermission();
       final fcmToken = await FirebaseMessaging.instance.getToken();
       if (fcmToken == null || fcmToken.isEmpty) {
         return;
       }
 
       final headers = await ApiClient.authHeaders();
-      await http
+      final response = await http
           .post(
             Uri.parse('${ApiClient.preferredBaseUrl}/api/user/fcm-token'),
             headers: headers,
             body: jsonEncode({'fcmToken': fcmToken}),
           )
           .timeout(const Duration(seconds: 8));
-    } catch (_) {
-      // Non-blocking best-effort token sync.
+
+      if (response.statusCode >= 400) {
+        debugPrint('FCM token sync failed: ${response.statusCode} ${response.body}');
+      }
+
+      FirebaseMessaging.instance.onTokenRefresh.listen((newToken) async {
+        try {
+          final refreshHeaders = await ApiClient.authHeaders();
+          await http.post(
+            Uri.parse('${ApiClient.preferredBaseUrl}/api/user/fcm-token'),
+            headers: refreshHeaders,
+            body: jsonEncode({'fcmToken': newToken}),
+          );
+        } catch (_) {}
+      });
+    } catch (e) {
+      debugPrint('FCM token sync error: $e');
     }
   }
 }

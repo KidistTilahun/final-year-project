@@ -31,6 +31,11 @@ const { warnProductionConfig } = require('./config/startupChecks');
 
 warnProductionConfig();
 
+const { ensureNotificationsTable } = require('./utils/notifications');
+ensureNotificationsTable().catch((err) => {
+  console.error('Failed to initialize app_notifications table:', err.message);
+});
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 

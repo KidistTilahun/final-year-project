@@ -7,6 +7,7 @@ import '../service/debt_service.dart';
 import 'notifications_screen.dart';
 import '../services/student_statement_service.dart';
 import '../services/offline_cache_service.dart';
+import '../services/notification_service.dart';
 import '../utils/cost_statement_pdf.dart';
 import '../utils/clearance_certificate_pdf.dart';
 import 'account_screen.dart';
@@ -35,6 +36,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _withdrawalStatus;
 
   int _selectedIndex = 0;
+  int _unreadNotifications = 0;
   Timer? _pollTimer;
 
   @override
@@ -43,9 +45,19 @@ class _HomeScreenState extends State<HomeScreen> {
     _checkConnectivity();
     _loadAllStudentData();
     // Poll every 20s — catches new payment status, notifications, withdrawal updates
-    _pollTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted) _loadDebtBalance(silent: true);
+    _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) {
+        _loadDebtBalance(silent: true);
+        _refreshNotificationCount();
+      }
     });
+  }
+
+  Future<void> _refreshNotificationCount() async {
+    try {
+      final count = await NotificationService.getUnreadCount();
+      if (mounted) setState(() => _unreadNotifications = count);
+    } catch (_) {}
   }
 
   @override
@@ -99,7 +111,7 @@ class _HomeScreenState extends State<HomeScreen> {
     
     // If online, load from API
     if (!_isOffline) {
-      await Future.wait([_loadDebtBalance(), _loadStudentStatement()]);
+      await Future.wait([_loadDebtBalance(), _loadStudentStatement(), _refreshNotificationCount()]);
     }
   }
 
@@ -1287,21 +1299,30 @@ class _HomeScreenState extends State<HomeScreen> {
         selectedIndex: _selectedIndex,
         onDestinationSelected: (index) {
           setState(() => _selectedIndex = index);
+          if (index == 2) _refreshNotificationCount();
         },
-        destinations: const [
-          NavigationDestination(
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.dashboard_outlined),
             selectedIcon: Icon(Icons.dashboard),
             label: 'Dashboard',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.receipt_long_outlined),
             selectedIcon: Icon(Icons.receipt_long),
             label: 'Statement',
           ),
           NavigationDestination(
-            icon: Icon(Icons.notifications_none),
-            selectedIcon: Icon(Icons.notifications),
+            icon: Badge(
+              isLabelVisible: _unreadNotifications > 0,
+              label: Text('$_unreadNotifications'),
+              child: const Icon(Icons.notifications_none),
+            ),
+            selectedIcon: Badge(
+              isLabelVisible: _unreadNotifications > 0,
+              label: Text('$_unreadNotifications'),
+              child: const Icon(Icons.notifications),
+            ),
             label: 'Notifications',
           ),
           NavigationDestination(

@@ -32,7 +32,7 @@ export function useNotifications() {
   return context
 }
 
-const POLLING_INTERVAL = 15000 // keep admin UI in sync with mobile (same API)
+const POLLING_INTERVAL = 10000 // sync with mobile app (same API)
 
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, profileReady } = useAuth()

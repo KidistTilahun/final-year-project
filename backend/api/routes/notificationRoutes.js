@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const {
   ensureNotificationsTable,
   NOTIFICATIONS_TABLE,
+  resolveRecipientScope,
 } = require('../utils/notifications');
 const { authenticateRequest } = require('../middleware/auth');
 
@@ -30,30 +31,33 @@ function rejectClientFirebaseUid(req, res) {
   return false;
 }
 
-/** Match notifications stored under any firebase_uid linked to this login. */
-async function resolveNotificationUids(req) {
-  const primaryUid = req.auth?.uid;
-  const email = req.auth?.email ? String(req.auth.email).trim().toLowerCase() : null;
+function buildRecipientFilter(scope) {
+  const clauses = [];
+  const params = [];
+  let idx = 1;
 
-  if (!primaryUid) return [];
+  if (scope.firebaseUids.length > 0) {
+    clauses.push(`firebase_uid = ANY($${idx}::text[])`);
+    params.push(scope.firebaseUids);
+    idx += 1;
+  }
 
-  const result = await pool.query(
-    `SELECT DISTINCT firebase_uid
-     FROM public.users
-     WHERE firebase_uid IS NOT NULL
-       AND TRIM(firebase_uid) <> ''
-       AND (
-         firebase_uid = $1
-         OR ($2::text IS NOT NULL AND LOWER(email) = $2)
-       )`,
-    [primaryUid, email]
-  );
+  if (scope.userIds.length > 0) {
+    clauses.push(`user_id = ANY($${idx}::int[])`);
+    params.push(scope.userIds);
+  }
 
-  const uids = result.rows.map((row) => row.firebase_uid).filter(Boolean);
-  return uids.length > 0 ? uids : [primaryUid];
+  if (clauses.length === 0) {
+    return { whereSql: 'FALSE', params: [] };
+  }
+
+  return { whereSql: `(${clauses.join(' OR ')})`, params };
 }
 
-// Get unread notification count for the logged-in user
+async function getScopeForRequest(req) {
+  return resolveRecipientScope(req.auth?.uid, req.auth?.email, req.user?.user_id);
+}
+
 router.get('/unread-count', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
@@ -62,15 +66,19 @@ router.get('/unread-count', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
-    const uids = await resolveNotificationUids(req);
+    const scope = await getScopeForRequest(req);
+    const { whereSql, params } = buildRecipientFilter(scope);
+
     const count = await pool.query(
-      `SELECT COUNT(*) FROM public.${NOTIFICATIONS_TABLE}
-       WHERE firebase_uid = ANY($1::text[]) AND is_read = false`,
-      [uids]
+      `SELECT COUNT(*)::int AS count
+       FROM public.${NOTIFICATIONS_TABLE}
+       WHERE ${whereSql} AND is_read = false`,
+      params
     );
-    res.json({ count: parseInt(count.rows[0].count, 10) });
+
+    res.json({ count: count.rows[0]?.count ?? 0 });
   } catch (err) {
-    console.error('Failed to load notifications', err);
+    console.error('Failed to load notification count', err);
     res.status(500).json({ error: 'Failed to load notifications' });
   }
 });
@@ -83,14 +91,16 @@ router.get('/', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
-    const uids = await resolveNotificationUids(req);
+    const scope = await getScopeForRequest(req);
+    const { whereSql, params } = buildRecipientFilter(scope);
 
     const result = await pool.query(
-      `SELECT notification_id, firebase_uid, title, body, data, is_read, created_at, updated_at
+      `SELECT notification_id, firebase_uid, user_id, title, body, data, is_read, created_at, updated_at
        FROM public.${NOTIFICATIONS_TABLE}
-       WHERE firebase_uid = ANY($1::text[])
-       ORDER BY created_at DESC`,
-      [uids]
+       WHERE ${whereSql}
+       ORDER BY created_at DESC
+       LIMIT 200`,
+      params
     );
 
     const unreadCount = result.rows.filter((row) => !row.is_read).length;
@@ -101,11 +111,7 @@ router.get('/', async (req, res) => {
       unreadCount,
     });
   } catch (error) {
-    console.error('Fetch notifications error:', {
-      message: error.message,
-      code: error.code,
-      detail: error.detail,
-    });
+    console.error('Fetch notifications error:', error);
     res.status(500).json({ error: 'Failed to fetch notifications' });
   }
 });
@@ -118,13 +124,14 @@ router.patch('/read-all', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
-    const uids = await resolveNotificationUids(req);
+    const scope = await getScopeForRequest(req);
+    const { whereSql, params } = buildRecipientFilter(scope);
 
     await pool.query(
       `UPDATE public.${NOTIFICATIONS_TABLE}
        SET is_read = TRUE, updated_at = NOW()
-       WHERE firebase_uid = ANY($1::text[]) AND is_read = FALSE`,
-      [uids]
+       WHERE ${whereSql} AND is_read = FALSE`,
+      params
     );
 
     res.json({ success: true, message: 'All notifications marked as read' });
@@ -142,16 +149,16 @@ router.patch('/:notificationId/read', async (req, res) => {
     if (!firebaseUid) return;
 
     const { notificationId } = req.params;
-
     await ensureNotificationsTable();
-    const uids = await resolveNotificationUids(req);
+    const scope = await getScopeForRequest(req);
+    const { whereSql, params } = buildRecipientFilter(scope);
 
     const result = await pool.query(
       `UPDATE public.${NOTIFICATIONS_TABLE}
        SET is_read = TRUE, updated_at = NOW()
-       WHERE notification_id = $1 AND firebase_uid = ANY($2::text[])
+       WHERE notification_id = $${params.length + 1} AND ${whereSql}
        RETURNING notification_id`,
-      [notificationId, uids]
+      [...params, notificationId]
     );
 
     if (result.rows.length === 0) {
@@ -173,15 +180,15 @@ router.delete('/:notificationId', async (req, res) => {
     if (!firebaseUid) return;
 
     const { notificationId } = req.params;
-
     await ensureNotificationsTable();
-    const uids = await resolveNotificationUids(req);
+    const scope = await getScopeForRequest(req);
+    const { whereSql, params } = buildRecipientFilter(scope);
 
     const result = await pool.query(
       `DELETE FROM public.${NOTIFICATIONS_TABLE}
-       WHERE notification_id = $1 AND firebase_uid = ANY($2::text[])
+       WHERE notification_id = $${params.length + 1} AND ${whereSql}
        RETURNING notification_id`,
-      [notificationId, uids]
+      [...params, notificationId]
     );
 
     if (result.rows.length === 0) {
@@ -203,11 +210,12 @@ router.delete('/', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
-    const uids = await resolveNotificationUids(req);
+    const scope = await getScopeForRequest(req);
+    const { whereSql, params } = buildRecipientFilter(scope);
 
     await pool.query(
-      `DELETE FROM public.${NOTIFICATIONS_TABLE} WHERE firebase_uid = ANY($1::text[])`,
-      [uids]
+      `DELETE FROM public.${NOTIFICATIONS_TABLE} WHERE ${whereSql}`,
+      params
     );
 
     res.json({ success: true, message: 'Notifications cleared' });

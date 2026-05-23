@@ -73,21 +73,21 @@ async function fetchUserProfile(idToken: string): Promise<UserProfile> {
   return response.data.user
 }
 
-/** Best-effort FCM registration so staff see the same push + in-app feed as mobile. */
+/** Sync FCM token so web admin/finance/registrar get push + same in-app feed as mobile. */
 async function registerWebFcmToken(firebaseUser: User) {
   try {
+    const idToken = await firebaseUser.getIdToken()
     const { getMessaging, getToken, isSupported } = await import('firebase/messaging')
-    const supported = await isSupported()
-    if (!supported) return
+    if (!(await isSupported())) return
 
     const messaging = getMessaging()
     const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined
-    if (!vapidKey) return
+    const fcmToken = vapidKey
+      ? await getToken(messaging, { vapidKey })
+      : await getToken(messaging).catch(() => null)
 
-    const fcmToken = await getToken(messaging, { vapidKey })
     if (!fcmToken) return
 
-    const idToken = await firebaseUser.getIdToken()
     await api.post(
       '/api/user/fcm-token',
       { fcmToken },

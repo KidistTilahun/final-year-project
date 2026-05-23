@@ -5,10 +5,18 @@ const { normalizeRole } = require('./roles');
 let notificationsTableReady = false;
 let usersFcmColumnReady = false;
 let legacyMigrationDone = false;
+let hasUserIdColumn = null;
 
-// Supabase ships a built-in VIEW called "notifications" for its realtime system.
-// We use a different name to avoid the collision.
 const NOTIFICATIONS_TABLE = 'app_notifications';
+
+/** DB role strings (schema check constraint + legacy rows). */
+const ROLE_DB_VARIANTS = {
+  student: ['STUDENT', 'student'],
+  finance: ['FINANCE', 'FINANCE_OFFICER', 'FINANCE_MANAGER', 'finance'],
+  registrar: ['REGISTRAR', 'REGISTRY', 'REGISTRAR_ADMIN', 'registrar'],
+  department_head: ['DEPARTMENT_HEAD', 'DEPT_HEAD', 'DEPARTMENT_CHAIR', 'department_head'],
+  admin: ['ADMIN', 'ADMINISTRATOR', 'SUPER_ADMIN', 'admin'],
+};
 
 function normalizeFcmData(data = {}) {
   const out = { click_action: 'FLUTTER_NOTIFICATION_CLICK' };
@@ -19,23 +27,37 @@ function normalizeFcmData(data = {}) {
   return out;
 }
 
-function canonicalRoles(roles) {
-  const set = new Set();
+function expandRolesForDbQuery(roles) {
+  const expanded = new Set();
   for (const role of roles || []) {
-    set.add(normalizeRole(role));
+    const canonical = normalizeRole(role);
+    const variants = ROLE_DB_VARIANTS[canonical] || [canonical, String(canonical).toUpperCase()];
+    for (const variant of variants) {
+      expanded.add(variant);
+    }
   }
-  return [...set];
+  return [...expanded];
 }
 
 async function ensureUsersFcmTokenColumn() {
   if (usersFcmColumnReady) return;
-
-  await pool.query(
-    `ALTER TABLE public.users
-     ADD COLUMN IF NOT EXISTS fcm_token TEXT`
-  );
-
+  await pool.query(`ALTER TABLE public.users ADD COLUMN IF NOT EXISTS fcm_token TEXT`);
   usersFcmColumnReady = true;
+}
+
+async function detectUserIdColumn() {
+  if (hasUserIdColumn !== null) return hasUserIdColumn;
+  const result = await pool.query(
+    `SELECT 1
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = $1
+       AND column_name = 'user_id'
+     LIMIT 1`,
+    [NOTIFICATIONS_TABLE]
+  );
+  hasUserIdColumn = result.rows.length > 0;
+  return hasUserIdColumn;
 }
 
 async function ensureNotificationsTable() {
@@ -44,7 +66,8 @@ async function ensureNotificationsTable() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.${NOTIFICATIONS_TABLE} (
       notification_id BIGSERIAL PRIMARY KEY,
-      firebase_uid VARCHAR(255) NOT NULL,
+      firebase_uid VARCHAR(255),
+      user_id INTEGER,
       title TEXT NOT NULL,
       body TEXT NOT NULL,
       data JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -53,6 +76,16 @@ async function ensureNotificationsTable() {
       updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
     )
   `);
+
+  await pool.query(`
+    ALTER TABLE public.${NOTIFICATIONS_TABLE}
+    ADD COLUMN IF NOT EXISTS user_id INTEGER
+  `);
+
+  await pool.query(`
+    ALTER TABLE public.${NOTIFICATIONS_TABLE}
+    ALTER COLUMN firebase_uid DROP NOT NULL
+  `).catch(() => {});
 
   const relCheck = await pool.query(
     `SELECT relkind FROM pg_class
@@ -67,15 +100,17 @@ async function ensureNotificationsTable() {
       CREATE INDEX IF NOT EXISTS idx_${NOTIFICATIONS_TABLE}_firebase_uid
         ON public.${NOTIFICATIONS_TABLE} (firebase_uid, is_read, created_at DESC)
     `);
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_${NOTIFICATIONS_TABLE}_user_id
+        ON public.${NOTIFICATIONS_TABLE} (user_id, is_read, created_at DESC)
+    `);
   }
 
+  hasUserIdColumn = true;
   notificationsTableReady = true;
   await migrateLegacyUserIdNotifications();
 }
 
-/**
- * One-time best-effort copy from legacy notifications(user_id, type, message) → app_notifications.
- */
 async function migrateLegacyUserIdNotifications() {
   if (legacyMigrationDone) return;
   legacyMigrationDone = true;
@@ -91,9 +126,10 @@ async function migrateLegacyUserIdNotifications() {
     if (legacyCols.rows.length < 3) return;
 
     await pool.query(`
-      INSERT INTO public.${NOTIFICATIONS_TABLE} (firebase_uid, title, body, data, is_read, created_at)
+      INSERT INTO public.${NOTIFICATIONS_TABLE} (firebase_uid, user_id, title, body, data, is_read, created_at)
       SELECT
         u.firebase_uid,
+        u.user_id,
         COALESCE(NULLIF(TRIM(n.type), ''), 'Notification'),
         COALESCE(NULLIF(TRIM(n.message), ''), 'You have a new update'),
         COALESCE(n.data::jsonb, '{}'::jsonb),
@@ -101,12 +137,10 @@ async function migrateLegacyUserIdNotifications() {
         COALESCE(n.created_at, NOW())
       FROM public.notifications n
       INNER JOIN public.users u ON u.user_id = n.user_id
-      WHERE u.firebase_uid IS NOT NULL
-        AND TRIM(u.firebase_uid) <> ''
-        AND NOT EXISTS (
+      WHERE NOT EXISTS (
           SELECT 1
           FROM public.${NOTIFICATIONS_TABLE} existing
-          WHERE existing.firebase_uid = u.firebase_uid
+          WHERE existing.user_id = u.user_id
             AND existing.title = COALESCE(NULLIF(TRIM(n.type), ''), 'Notification')
             AND existing.body = COALESCE(NULLIF(TRIM(n.message), ''), 'You have a new update')
             AND existing.created_at = COALESCE(n.created_at, NOW())
@@ -117,6 +151,29 @@ async function migrateLegacyUserIdNotifications() {
   }
 }
 
+async function resolveFirebaseUidForUser(row) {
+  if (row.firebase_uid && !String(row.firebase_uid).startsWith('local-')) {
+    return row.firebase_uid;
+  }
+
+  if (row.email && admin?.apps?.length > 0) {
+    try {
+      const firebaseUser = await admin.auth().getUserByEmail(row.email);
+      if (firebaseUser?.uid) {
+        await pool.query(
+          'UPDATE public.users SET firebase_uid = $1 WHERE user_id = $2',
+          [firebaseUser.uid, row.user_id]
+        );
+        return firebaseUser.uid;
+      }
+    } catch (lookupError) {
+      console.warn(`Firebase UID lookup failed for user ${row.user_id}:`, lookupError.message);
+    }
+  }
+
+  return row.firebase_uid || null;
+}
+
 async function getRecipientFromDatabase(userId) {
   await ensureUsersFcmTokenColumn();
 
@@ -125,35 +182,39 @@ async function getRecipientFromDatabase(userId) {
     [userId]
   );
 
-  if (result.rows.length === 0) {
-    return null;
-  }
+  if (result.rows.length === 0) return null;
 
   const row = result.rows[0];
+  const firebase_uid = await resolveFirebaseUidForUser(row);
 
-  if (row.firebase_uid && String(row.firebase_uid).startsWith('local-') && row.email) {
-    try {
-      if (admin && admin.apps && admin.apps.length > 0) {
-        const firebaseUser = await admin.auth().getUserByEmail(row.email);
-        if (firebaseUser?.uid) {
-          await pool.query(
-            'UPDATE public.users SET firebase_uid = $1 WHERE user_id = $2',
-            [firebaseUser.uid, userId]
-          );
-          return { firebase_uid: firebaseUser.uid, fcm_token: row.fcm_token };
-        }
-      }
-    } catch (lookupError) {
-      console.warn(`Could not resolve Firebase UID for user ${userId}:`, lookupError.message);
-    }
-  }
-
-  return { firebase_uid: row.firebase_uid, fcm_token: row.fcm_token };
+  return {
+    user_id: row.user_id,
+    firebase_uid,
+    fcm_token: row.fcm_token,
+    email: row.email,
+  };
 }
 
-async function storeNotification(firebaseUid, title, body, data = {}) {
+async function storeNotification({ firebaseUid, userId, title, body, data = {} }) {
+  await ensureNotificationsTable();
+
+  if (!firebaseUid && !userId) {
+    throw new Error('firebase_uid or user_id is required to store a notification');
+  }
+
+  const useUserId = await detectUserIdColumn();
+
+  if (useUserId) {
+    await pool.query(
+      `INSERT INTO public.${NOTIFICATIONS_TABLE} (firebase_uid, user_id, title, body, data)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [firebaseUid || null, userId || null, title, body, JSON.stringify(data)]
+    );
+    return;
+  }
+
   if (!firebaseUid) {
-    throw new Error('firebase_uid is required to store a notification');
+    throw new Error('firebase_uid is required (user_id column not available)');
   }
 
   await pool.query(
@@ -164,55 +225,64 @@ async function storeNotification(firebaseUid, title, body, data = {}) {
 }
 
 async function sendPushIfPossible(fcmToken, title, body, data = {}) {
-  if (!fcmToken) return;
-  if (!admin || !admin.apps || admin.apps.length === 0) return;
+  if (!fcmToken || !admin?.apps?.length) return;
 
-  const message = {
+  await admin.messaging().send({
     notification: { title, body },
     data: normalizeFcmData(data),
     token: fcmToken,
-  };
-
-  await admin.messaging().send(message);
+  });
 }
 
+/**
+ * Deliver in-app + optional push notification to one user (by users.user_id).
+ */
 async function sendPaymentNotification(userId, title, body, data = {}) {
   try {
     await ensureUsersFcmTokenColumn();
     await ensureNotificationsTable();
 
     const recipient = await getRecipientFromDatabase(userId);
-
-    if (!recipient?.firebase_uid) {
-      console.log('No firebase_uid for user — notification not stored:', userId);
-      return;
+    if (!recipient) {
+      console.warn('Notification skipped — user not found:', userId);
+      return { stored: false, reason: 'user_not_found' };
     }
 
-    await storeNotification(recipient.firebase_uid, title, body, data);
+    await storeNotification({
+      firebaseUid: recipient.firebase_uid,
+      userId: recipient.user_id,
+      title,
+      body,
+      data,
+    });
 
     try {
       await sendPushIfPossible(recipient.fcm_token, title, body, data);
     } catch (pushError) {
-      console.warn('FCM push failed (in-app notification still saved):', pushError.message);
+      console.warn('FCM push failed (in-app notification saved):', pushError.message);
     }
+
+    return { stored: true, userId: recipient.user_id };
   } catch (error) {
     console.error('Error sending notification to user', userId, error.message);
+    return { stored: false, reason: error.message };
   }
 }
 
-/**
- * Notify all users with one of the given roles (admin, finance, registrar, etc.).
- */
 async function sendRoleNotification(roles, title, body, data = {}) {
   try {
     await ensureNotificationsTable();
 
-    const rolesCanonical = canonicalRoles(roles);
-    if (rolesCanonical.length === 0) return;
+    const dbRoles = expandRolesForDbQuery(roles);
+    if (dbRoles.length === 0) return;
 
     const result = await pool.query(
       'SELECT user_id FROM public.users WHERE role = ANY($1::text[])',
-      [rolesCanonical]
+      [dbRoles]
+    );
+
+    console.log(
+      `Role notification "${title}" → ${result.rows.length} recipient(s) for roles [${dbRoles.join(', ')}]`
     );
 
     for (const row of result.rows) {
@@ -223,29 +293,24 @@ async function sendRoleNotification(roles, title, body, data = {}) {
   }
 }
 
-/**
- * Notify department head(s) for a given academic department.
- */
 async function sendDepartmentHeadNotification(department, title, body, data = {}) {
   try {
     const dept = String(department || '').trim();
-    if (!dept) {
-      console.log('sendDepartmentHeadNotification: empty department');
-      return;
-    }
+    if (!dept) return;
 
     await ensureNotificationsTable();
 
+    const dbRoles = expandRolesForDbQuery(['department_head']);
     const result = await pool.query(
       `SELECT user_id
        FROM public.users
-       WHERE role = 'department_head'
-         AND LOWER(TRIM(COALESCE(department, ''))) = LOWER(TRIM($1))`,
-      [dept]
+       WHERE role = ANY($1::text[])
+         AND LOWER(TRIM(COALESCE(department, ''))) = LOWER(TRIM($2))`,
+      [dbRoles, dept]
     );
 
     if (result.rows.length === 0) {
-      console.log('No department_head found for department:', dept);
+      console.warn('No department head for department:', dept);
       return;
     }
 
@@ -257,6 +322,36 @@ async function sendDepartmentHeadNotification(department, title, body, data = {}
   }
 }
 
+/** Resolve firebase_uid + user_id scope for the authenticated caller. */
+async function resolveRecipientScope(authUid, email, userId) {
+  await ensureNotificationsTable();
+
+  const uids = new Set();
+  if (authUid) uids.add(authUid);
+
+  const userIds = new Set();
+  if (userId) userIds.add(Number(userId));
+
+  const result = await pool.query(
+    `SELECT user_id, firebase_uid
+     FROM public.users
+     WHERE ($1::text IS NOT NULL AND firebase_uid = $1)
+        OR ($2::text IS NOT NULL AND LOWER(email) = LOWER($2))
+        OR ($3::int IS NOT NULL AND user_id = $3)`,
+    [authUid || null, email || null, userId || null]
+  );
+
+  for (const row of result.rows) {
+    if (row.firebase_uid) uids.add(row.firebase_uid);
+    if (row.user_id) userIds.add(row.user_id);
+  }
+
+  return {
+    firebaseUids: [...uids],
+    userIds: [...userIds],
+  };
+}
+
 module.exports = {
   NOTIFICATIONS_TABLE,
   ensureUsersFcmTokenColumn,
@@ -265,4 +360,5 @@ module.exports = {
   sendRoleNotification,
   sendDepartmentHeadNotification,
   storeNotification,
+  resolveRecipientScope,
 };
