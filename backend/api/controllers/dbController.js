@@ -85,7 +85,7 @@ exports.getDebtBalance = async (req, res) => {
           dr.debt_id,
           dr.initial_amount,
           dr.current_balance,
-          dr.last_updated,
+          dr.updated_at,
           s.student_number,
           u.full_name,
           pm.model_name AS payment_model,
@@ -101,14 +101,13 @@ exports.getDebtBalance = async (req, res) => {
               json_build_object(
                 'payment_id', ph.payment_id,
                 'amount', ph.amount,
-                'payment_method', ph.payment_method,
                 'transaction_ref', ph.transaction_ref,
-                'status', ph.status,
+                'proof_url', ph.proof_url,
                 'payment_date', ph.payment_date
               ) ORDER BY ph.payment_date DESC
             )
             FROM public.payment_history ph
-            WHERE ph.debt_id = dr.debt_id
+            WHERE ph.student_id = s.student_id AND ph.deleted_at IS NULL
           ) as payment_history
         FROM public.students s
         JOIN public.users u ON s.user_id = u.user_id
@@ -119,7 +118,7 @@ exports.getDebtBalance = async (req, res) => {
         LEFT JOIN public.enrollment_statuses es ON s.enrollment_status_id = es.status_id
         LEFT JOIN public.student_withdrawal sw ON s.student_id = sw.student_id
         LEFT JOIN public.debt_records dr ON dr.student_id = s.student_id
-        WHERE s.student_id = $1`,
+        WHERE s.student_id = $1 AND s.deleted_at IS NULL`,
         [studentId]
       );
     } else {
@@ -129,7 +128,7 @@ exports.getDebtBalance = async (req, res) => {
           dr.debt_id,
           dr.initial_amount,
           dr.current_balance,
-          dr.last_updated,
+          dr.updated_at,
           s.student_number,
           u.full_name,
           s.payment_model,

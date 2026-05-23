@@ -9,10 +9,31 @@ const router = express.Router();
 
 router.use(authenticateRequest);
 
-function getAuthenticatedUserId(req, res) {
-  const userId = req.user?.user_id;
+async function getAuthenticatedUserId(req, res) {
+  // First try to get user_id from the authenticated user
+  let userId = req.user?.user_id;
+  
+  // If user_id is null, try to resolve it using Firebase UID
+  if (!userId && req.auth?.uid) {
+    try {
+      const userResult = await pool.query(
+        'SELECT user_id FROM public.users WHERE firebase_uid = $1 LIMIT 1',
+        [req.auth.uid]
+      );
+      if (userResult.rows.length > 0) {
+        userId = userResult.rows[0].user_id;
+        // Update req.user with the resolved user_id
+        if (req.user) {
+          req.user.user_id = userId;
+        }
+      }
+    } catch (err) {
+      console.error('Error resolving user_id from firebase_uid:', err);
+    }
+  }
+  
   if (!userId) {
-    res.status(401).json({ error: 'Unauthorized' });
+    res.status(401).json({ error: 'Unauthorized - user not found in database' });
     return null;
   }
   return userId;
@@ -34,7 +55,7 @@ router.get('/unread-count', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = getAuthenticatedUserId(req, res);
+    const userId = await getAuthenticatedUserId(req, res);
     if (!userId) return;
 
     await ensureNotificationsTable();
@@ -53,7 +74,7 @@ router.get('/', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = getAuthenticatedUserId(req, res);
+    const userId = await getAuthenticatedUserId(req, res);
     if (!userId) return;
 
     await ensureNotificationsTable();
@@ -92,7 +113,7 @@ router.patch('/read-all', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = getAuthenticatedUserId(req, res);
+    const userId = await getAuthenticatedUserId(req, res);
     if (!userId) return;
 
     await ensureNotificationsTable();
@@ -115,7 +136,7 @@ router.patch('/:notificationId/read', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = getAuthenticatedUserId(req, res);
+    const userId = await getAuthenticatedUserId(req, res);
     if (!userId) return;
 
     const { notificationId } = req.params;
@@ -145,7 +166,7 @@ router.delete('/:notificationId', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = getAuthenticatedUserId(req, res);
+    const userId = await getAuthenticatedUserId(req, res);
     if (!userId) return;
 
     const { notificationId } = req.params;
@@ -175,7 +196,7 @@ router.delete('/', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = getAuthenticatedUserId(req, res);
+    const userId = await getAuthenticatedUserId(req, res);
     if (!userId) return;
 
     await ensureNotificationsTable();

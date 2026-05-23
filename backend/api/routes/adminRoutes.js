@@ -1107,10 +1107,10 @@ router.post('/students', async (req, res) => {
 
       // Insert into students table
       studentResult = await client.query(
-        `INSERT INTO public.students (user_id, student_number, department_id, campus_id, enrollment_status_id, enrollment_year, preparatory_school, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+        `INSERT INTO public.students (user_id, student_number, department_id, campus_id, enrollment_status_id, enrollment_year, batch_year, preparatory_school, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
          RETURNING *`,
-        [userId, student_number, departmentId, campusId, enrollmentStatusId, Number(enrollment_year), preparatory_school]
+        [userId, student_number, departmentId, campusId, enrollmentStatusId, Number(enrollment_year), Number(enrollment_year), preparatory_school]
       );
 
       const studentId = studentResult.rows[0].student_id;
