@@ -72,42 +72,95 @@ exports.getDebtBalance = async (req, res) => {
       });
     }
 
-    const result = await pool.query(
-      `SELECT 
-        dr.debt_id,
-        dr.initial_amount,
-        dr.current_balance,
-        dr.last_updated,
-        s.student_number,
-        u.full_name,
-        s.payment_model,
-        s.pre_payment_amount,
-        s.pre_payment_date,
-        s.pre_payment_clearance,
-        s.living_arrangement,
-        s.enrollment_status,
-        s.withdrawal_status,
-        s.withdrawal_requested_at,
-        (
-          SELECT json_agg(
-            json_build_object(
-              'payment_id', ph.payment_id,
-              'amount', ph.amount,
-              'payment_method', ph.payment_method,
-              'transaction_ref', ph.transaction_ref,
-              'status', ph.status,
-              'payment_date', ph.payment_date
-            ) ORDER BY ph.payment_date DESC
-          )
-          FROM public.payment_history ph
-          WHERE ph.debt_id = dr.debt_id
-        ) as payment_history
-       FROM public.students s
-       JOIN public.users u ON s.user_id = u.user_id
-       LEFT JOIN public.debt_records dr ON dr.student_id = s.student_id
-       WHERE s.student_id = $1`,
-      [studentId]
-    );
+    // Check if normalized schema is in use
+    const hasNormalizedSchema = (
+      await pool.query(`SELECT to_regclass('public.student_withdrawal') AS table_name`)
+    ).rows[0].table_name;
+
+    let result;
+    if (hasNormalizedSchema) {
+      // Use normalized schema with joins
+      result = await pool.query(
+        `SELECT 
+          dr.debt_id,
+          dr.initial_amount,
+          dr.current_balance,
+          dr.last_updated,
+          s.student_number,
+          u.full_name,
+          pm.model_name AS payment_model,
+          spp.pre_payment_amount,
+          spp.pre_payment_date,
+          spp.pre_payment_clearance,
+          la.arrangement_name AS living_arrangement,
+          es.status_name AS enrollment_status,
+          sw.withdrawal_status,
+          sw.withdrawal_requested_at,
+          (
+            SELECT json_agg(
+              json_build_object(
+                'payment_id', ph.payment_id,
+                'amount', ph.amount,
+                'payment_method', ph.payment_method,
+                'transaction_ref', ph.transaction_ref,
+                'status', ph.status,
+                'payment_date', ph.payment_date
+              ) ORDER BY ph.payment_date DESC
+            )
+            FROM public.payment_history ph
+            WHERE ph.debt_id = dr.debt_id
+          ) as payment_history
+        FROM public.students s
+        JOIN public.users u ON s.user_id = u.user_id
+        LEFT JOIN public.student_payment_preferences spp ON s.student_id = spp.student_id
+        LEFT JOIN public.payment_models pm ON spp.payment_model_id = pm.model_id
+        LEFT JOIN public.student_contact_info sci ON s.student_id = sci.student_id
+        LEFT JOIN public.living_arrangements la ON sci.living_arrangement_id = la.arrangement_id
+        LEFT JOIN public.enrollment_statuses es ON s.enrollment_status_id = es.status_id
+        LEFT JOIN public.student_withdrawal sw ON s.student_id = sw.student_id
+        LEFT JOIN public.debt_records dr ON dr.student_id = s.student_id
+        WHERE s.student_id = $1`,
+        [studentId]
+      );
+    } else {
+      // Use old schema (backward compatibility)
+      result = await pool.query(
+        `SELECT 
+          dr.debt_id,
+          dr.initial_amount,
+          dr.current_balance,
+          dr.last_updated,
+          s.student_number,
+          u.full_name,
+          s.payment_model,
+          s.pre_payment_amount,
+          s.pre_payment_date,
+          s.pre_payment_clearance,
+          s.living_arrangement,
+          s.enrollment_status,
+          s.withdrawal_status,
+          s.withdrawal_requested_at,
+          (
+            SELECT json_agg(
+              json_build_object(
+                'payment_id', ph.payment_id,
+                'amount', ph.amount,
+                'payment_method', ph.payment_method,
+                'transaction_ref', ph.transaction_ref,
+                'status', ph.status,
+                'payment_date', ph.payment_date
+              ) ORDER BY ph.payment_date DESC
+            )
+            FROM public.payment_history ph
+            WHERE ph.debt_id = dr.debt_id
+          ) as payment_history
+         FROM public.students s
+         JOIN public.users u ON s.user_id = u.user_id
+         LEFT JOIN public.debt_records dr ON dr.student_id = s.student_id
+         WHERE s.student_id = $1`,
+        [studentId]
+      );
+    }
 
     if (result.rows.length === 0) {
       return res.status(404).json({ 

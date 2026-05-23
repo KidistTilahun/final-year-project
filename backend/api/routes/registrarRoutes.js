@@ -1138,23 +1138,50 @@ router.put('/students/:id/status', async (req, res) => {
       });
     }
 
-    const studentColumns = await getAvailableColumns('students', ['enrollment_status', 'updated_at']);
+    // Check if normalized schema is in use
+    const hasNormalizedSchema = (
+      await pool.query(`SELECT to_regclass('public.enrollment_statuses') AS table_name`)
+    ).rows[0].table_name;
 
-    if (!studentColumns.has('enrollment_status')) {
-      return res.status(400).json({ error: 'students.enrollment_status column is missing' });
+    let result;
+    if (hasNormalizedSchema) {
+      // Use normalized schema - update enrollment_status_id
+      const statusId = await pool.query(
+        `SELECT status_id FROM public.enrollment_statuses WHERE status_name = $1`,
+        [enrollmentStatus]
+      );
+
+      if (statusId.rows.length === 0) {
+        return res.status(400).json({ error: 'Invalid enrollment status' });
+      }
+
+      result = await pool.query(
+        `UPDATE public.students
+         SET enrollment_status_id = $2, updated_at = NOW()
+         WHERE student_id = $1
+         RETURNING student_id, updated_at`,
+        [studentId, statusId.rows[0].status_id]
+      );
+    } else {
+      // Use old schema
+      const studentColumns = await getAvailableColumns('students', ['enrollment_status', 'updated_at']);
+
+      if (!studentColumns.has('enrollment_status')) {
+        return res.status(400).json({ error: 'students.enrollment_status column is missing' });
+      }
+
+      const updateSql = studentColumns.has('updated_at')
+        ? `UPDATE public.students
+           SET enrollment_status = $2, updated_at = NOW()
+           WHERE student_id = $1
+           RETURNING student_id, enrollment_status, updated_at`
+        : `UPDATE public.students
+           SET enrollment_status = $2
+           WHERE student_id = $1
+           RETURNING student_id, enrollment_status, NOW()::timestamp AS updated_at`;
+
+      result = await pool.query(updateSql, [studentId, enrollmentStatus]);
     }
-
-    const updateSql = studentColumns.has('updated_at')
-      ? `UPDATE public.students
-         SET enrollment_status = $2, updated_at = NOW()
-         WHERE student_id = $1
-         RETURNING student_id, enrollment_status, updated_at`
-      : `UPDATE public.students
-         SET enrollment_status = $2
-         WHERE student_id = $1
-         RETURNING student_id, enrollment_status, NOW()::timestamp AS updated_at`;
-
-    const result = await pool.query(updateSql, [studentId, enrollmentStatus]);
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Student not found' });
@@ -1194,44 +1221,90 @@ router.put('/students/:id/clearance', async (req, res) => {
       }
     }
 
-    const studentColumns = await getAvailableColumns('students', ['clearance_status', 'updated_at', 'payment_model', 'pre_payment_clearance']);
-    if (!studentColumns.has('clearance_status')) {
-      return res.status(400).json({ error: 'students.clearance_status column is missing' });
-    }
+    // Check if normalized schema is in use
+    const hasNormalizedSchema = (
+      await pool.query(`SELECT to_regclass('public.student_clearance') AS table_name`)
+    ).rows[0].table_name;
 
-    const currentStudent = await pool.query(
-      `SELECT
-         ${studentColumns.has('payment_model') ? 'payment_model' : 'NULL::text'} AS payment_model,
-         ${studentColumns.has('pre_payment_clearance') ? 'pre_payment_clearance' : 'NULL::boolean'} AS pre_payment_clearance
-       FROM public.students
-       WHERE student_id = $1
-       LIMIT 1`,
-      [studentId]
-    );
+    let result;
+    if (hasNormalizedSchema) {
+      // Use normalized schema - update student_clearance table
+      const currentStudent = await pool.query(
+        `SELECT
+           pm.model_name AS payment_model,
+           spp.pre_payment_clearance
+         FROM public.students s
+         LEFT JOIN public.student_payment_preferences spp ON s.student_id = spp.student_id
+         LEFT JOIN public.payment_models pm ON spp.payment_model_id = pm.model_id
+         WHERE s.student_id = $1
+         LIMIT 1`,
+        [studentId]
+      );
 
-    if (currentStudent.rows.length === 0) {
-      return res.status(404).json({ error: 'Student not found' });
-    }
+      if (currentStudent.rows.length === 0) {
+        return res.status(404).json({ error: 'Student not found' });
+      }
 
-    const paymentModel = normalizePaymentModel(currentStudent.rows[0].payment_model);
-    const shouldUpdatePrePaymentClearance = paymentModel === 'pre_payment' && studentColumns.has('pre_payment_clearance');
+      const paymentModel = normalizePaymentModel(currentStudent.rows[0].payment_model);
+      const shouldUpdatePrePaymentClearance = paymentModel === 'pre_payment';
 
-    const updateSql = studentColumns.has('updated_at')
-      ? `UPDATE public.students
-         SET clearance_status = $2${shouldUpdatePrePaymentClearance ? ', pre_payment_clearance = $3' : ''}, updated_at = NOW()
+      const updateSql = shouldUpdatePrePaymentClearance
+        ? `UPDATE public.student_clearance
+           SET clearance_status = $2, pre_payment_clearance = $3, updated_at = NOW()
+           WHERE student_id = $1
+           RETURNING student_id, clearance_status, updated_at`
+        : `UPDATE public.student_clearance
+           SET clearance_status = $2, updated_at = NOW()
+           WHERE student_id = $1
+           RETURNING student_id, clearance_status, updated_at`;
+
+      result = await pool.query(
+        updateSql,
+        shouldUpdatePrePaymentClearance
+          ? [studentId, clearanceStatus, clearanceStatus === 'CLEARED']
+          : [studentId, clearanceStatus]
+      );
+    } else {
+      // Use old schema
+      const studentColumns = await getAvailableColumns('students', ['clearance_status', 'updated_at', 'payment_model', 'pre_payment_clearance']);
+      if (!studentColumns.has('clearance_status')) {
+        return res.status(400).json({ error: 'students.clearance_status column is missing' });
+      }
+
+      const currentStudent = await pool.query(
+        `SELECT
+           ${studentColumns.has('payment_model') ? 'payment_model' : 'NULL::text'} AS payment_model,
+           ${studentColumns.has('pre_payment_clearance') ? 'pre_payment_clearance' : 'NULL::boolean'} AS pre_payment_clearance
+         FROM public.students
          WHERE student_id = $1
-         RETURNING student_id, clearance_status, updated_at`
-      : `UPDATE public.students
-         SET clearance_status = $2${shouldUpdatePrePaymentClearance ? ', pre_payment_clearance = $3' : ''}
-         WHERE student_id = $1
-         RETURNING student_id, clearance_status, NOW()::timestamp AS updated_at`;
+         LIMIT 1`,
+        [studentId]
+      );
 
-    const result = await pool.query(
-      updateSql,
-      shouldUpdatePrePaymentClearance
-        ? [studentId, clearanceStatus, clearanceStatus === 'CLEARED']
-        : [studentId, clearanceStatus]
-    );
+      if (currentStudent.rows.length === 0) {
+        return res.status(404).json({ error: 'Student not found' });
+      }
+
+      const paymentModel = normalizePaymentModel(currentStudent.rows[0].payment_model);
+      const shouldUpdatePrePaymentClearance = paymentModel === 'pre_payment' && studentColumns.has('pre_payment_clearance');
+
+      const updateSql = studentColumns.has('updated_at')
+        ? `UPDATE public.students
+           SET clearance_status = $2${shouldUpdatePrePaymentClearance ? ', pre_payment_clearance = $3' : ''}, updated_at = NOW()
+           WHERE student_id = $1
+           RETURNING student_id, clearance_status, updated_at`
+        : `UPDATE public.students
+           SET clearance_status = $2${shouldUpdatePrePaymentClearance ? ', pre_payment_clearance = $3' : ''}
+           WHERE student_id = $1
+           RETURNING student_id, clearance_status, NOW()::timestamp AS updated_at`;
+
+      result = await pool.query(
+        updateSql,
+        shouldUpdatePrePaymentClearance
+          ? [studentId, clearanceStatus, clearanceStatus === 'CLEARED']
+          : [studentId, clearanceStatus]
+      );
+    }
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Student not found' });
@@ -1241,12 +1314,23 @@ router.put('/students/:id/clearance', async (req, res) => {
     if (clearanceStatus === 'CLEARED') {
       // Mark withdrawal as completed
       try {
-        const wsCols = await getAvailableColumns('students', ['withdrawal_status', 'updated_at']);
-        if (wsCols.has('withdrawal_status')) {
+        const hasWithdrawalTable = (
+          await pool.query(`SELECT to_regclass('public.student_withdrawal') AS table_name`)
+        ).rows[0].table_name;
+
+        if (hasWithdrawalTable) {
           await pool.query(
-            `UPDATE public.students SET withdrawal_status = 'completed'${wsCols.has('updated_at') ? ', updated_at = NOW()' : ''} WHERE student_id = $1`,
+            `UPDATE public.student_withdrawal SET withdrawal_status = 'completed', updated_at = NOW() WHERE student_id = $1`,
             [studentId]
           );
+        } else {
+          const wsCols = await getAvailableColumns('students', ['withdrawal_status', 'updated_at']);
+          if (wsCols.has('withdrawal_status')) {
+            await pool.query(
+              `UPDATE public.students SET withdrawal_status = 'completed'${wsCols.has('updated_at') ? ', updated_at = NOW()' : ''} WHERE student_id = $1`,
+              [studentId]
+            );
+          }
         }
       } catch (wsErr) {
         console.error('Failed to set withdrawal_status=completed:', wsErr);
@@ -1298,22 +1382,40 @@ router.post('/students/:id/clear', async (req, res) => {
       return res.status(400).json({ error: clearanceValidation.message });
     }
 
-    const studentColumns = await getAvailableColumns('students', ['clearance_status', 'updated_at']);
-    if (!studentColumns.has('clearance_status')) {
-      return res.status(400).json({ error: 'students.clearance_status column is missing' });
-    }
+    // Check if normalized schema is in use
+    const hasNormalizedSchema = (
+      await pool.query(`SELECT to_regclass('public.student_clearance') AS table_name`)
+    ).rows[0].table_name;
 
-    const updateSql = studentColumns.has('updated_at')
-      ? `UPDATE public.students
+    let result;
+    if (hasNormalizedSchema) {
+      // Use normalized schema - update student_clearance table
+      result = await pool.query(
+        `UPDATE public.student_clearance
          SET clearance_status = 'CLEARED', updated_at = NOW()
          WHERE student_id = $1
-         RETURNING student_id, clearance_status, updated_at`
-      : `UPDATE public.students
-         SET clearance_status = 'CLEARED'
-         WHERE student_id = $1
-         RETURNING student_id, clearance_status, NOW()::timestamp AS updated_at`;
+         RETURNING student_id, clearance_status, updated_at`,
+        [studentId]
+      );
+    } else {
+      // Use old schema
+      const studentColumns = await getAvailableColumns('students', ['clearance_status', 'updated_at']);
+      if (!studentColumns.has('clearance_status')) {
+        return res.status(400).json({ error: 'students.clearance_status column is missing' });
+      }
 
-    const result = await pool.query(updateSql, [studentId]);
+      const updateSql = studentColumns.has('updated_at')
+        ? `UPDATE public.students
+           SET clearance_status = 'CLEARED', updated_at = NOW()
+           WHERE student_id = $1
+           RETURNING student_id, clearance_status, updated_at`
+        : `UPDATE public.students
+           SET clearance_status = 'CLEARED'
+           WHERE student_id = $1
+           RETURNING student_id, clearance_status, NOW()::timestamp AS updated_at`;
+
+      result = await pool.query(updateSql, [studentId]);
+    }
 
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'Student not found' });
@@ -1322,12 +1424,23 @@ router.post('/students/:id/clear', async (req, res) => {
     // Notify student that clearance is granted
     try {
       // Mark withdrawal as completed
-      const wsCols = await getAvailableColumns('students', ['withdrawal_status', 'updated_at']);
-      if (wsCols.has('withdrawal_status')) {
+      const hasWithdrawalTable = (
+        await pool.query(`SELECT to_regclass('public.student_withdrawal') AS table_name`)
+      ).rows[0].table_name;
+
+      if (hasWithdrawalTable) {
         await pool.query(
-          `UPDATE public.students SET withdrawal_status = 'completed'${wsCols.has('updated_at') ? ', updated_at = NOW()' : ''} WHERE student_id = $1`,
+          `UPDATE public.student_withdrawal SET withdrawal_status = 'completed', updated_at = NOW() WHERE student_id = $1`,
           [studentId]
         );
+      } else {
+        const wsCols = await getAvailableColumns('students', ['withdrawal_status', 'updated_at']);
+        if (wsCols.has('withdrawal_status')) {
+          await pool.query(
+            `UPDATE public.students SET withdrawal_status = 'completed'${wsCols.has('updated_at') ? ', updated_at = NOW()' : ''} WHERE student_id = $1`,
+            [studentId]
+          );
+        }
       }
     } catch (wsErr) {
       console.error('Failed to set withdrawal_status=completed:', wsErr);

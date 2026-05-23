@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../services/auth_service.dart';
+import '../services/offline_cache_service.dart';
 import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -22,10 +23,20 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _isLoading = true);
     try {
       final authService = AuthService();
-      await authService.studentLogin(
+      final userCredential = await authService.studentLogin(
         _emailController.text.trim(),
         _passwordController.text,
       );
+
+      // Cache user data for offline access
+      final user = userCredential.user;
+      if (user != null) {
+        await OfflineCacheService.cacheUserData({
+          'email': user.email,
+          'displayName': user.displayName,
+          'uid': user.uid,
+        });
+      }
 
       if (!mounted) return;
       Navigator.pushReplacement(

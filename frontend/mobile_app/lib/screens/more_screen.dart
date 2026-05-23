@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'withdrawal_screen.dart';
 import 'account_screen.dart';
+import 'profile_screen.dart';
 
 class MoreScreen extends StatelessWidget {
   final String? withdrawalStatus;
@@ -103,6 +104,24 @@ class MoreScreen extends StatelessWidget {
               fontSize: 13,
               color: Colors.black54,
               letterSpacing: 0.5,
+            ),
+          ),
+        ),
+        Card(
+          child: ListTile(
+            leading: const CircleAvatar(
+              backgroundColor: Color(0xFFE8EAF6),
+              child: Icon(Icons.person, color: Colors.indigo),
+            ),
+            title: const Text(
+              'Profile',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: const Text('View your profile information'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ProfileScreen()),
             ),
           ),
         ),

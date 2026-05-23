@@ -6,10 +6,12 @@ import 'payment_screen.dart';
 import '../service/debt_service.dart';
 import 'notifications_screen.dart';
 import '../services/student_statement_service.dart';
+import '../services/offline_cache_service.dart';
 import '../utils/cost_statement_pdf.dart';
 import '../utils/clearance_certificate_pdf.dart';
 import 'account_screen.dart';
 import 'more_screen.dart';
+import '../widgets/offline_status_widget.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -25,6 +27,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _isLoadingDebt = true;
   bool _isLoadingStatement = true;
+  bool _isOffline = false;
 
   String? _debtError;
   String? _statementError;
@@ -36,6 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _checkConnectivity();
     _loadAllStudentData();
     // Poll every 20s — catches new payment status, notifications, withdrawal updates
     _pollTimer = Timer.periodic(const Duration(seconds: 20), (_) {
@@ -49,8 +53,53 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
+  Future<void> _checkConnectivity() async {
+    final isConnected = await OfflineCacheService.isConnected();
+    setState(() => _isOffline = !isConnected);
+    
+    // If offline, load cached data
+    if (_isOffline) {
+      await _loadCachedData();
+    }
+  }
+
+  Future<void> _loadCachedData() async {
+    try {
+      final cachedDebtData = await OfflineCacheService.getCachedDebtData();
+      final cachedCostBreakdown = await OfflineCacheService.getCachedCostBreakdown();
+      final cachedPaymentHistory = await OfflineCacheService.getCachedPaymentHistory();
+      
+      if (mounted) {
+        setState(() {
+          if (cachedDebtData != null) {
+            _debtData = cachedDebtData;
+            _withdrawalStatus = cachedDebtData['withdrawalStatus'];
+            _debtError = null;
+            _isLoadingDebt = false;
+          }
+          if (cachedCostBreakdown != null) {
+            _costBreakdown = cachedCostBreakdown;
+            _statementError = null;
+            _isLoadingStatement = false;
+          }
+          if (cachedPaymentHistory != null) {
+            _paymentHistory = cachedPaymentHistory;
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('Error loading cached data: $e');
+    }
+  }
+
   Future<void> _loadAllStudentData() async {
-    await Future.wait([_loadDebtBalance(), _loadStudentStatement()]);
+    // Check connectivity first
+    await _checkConnectivity();
+    
+    // If online, load from API
+    if (!_isOffline) {
+      await Future.wait([_loadDebtBalance(), _loadStudentStatement()]);
+    }
   }
 
   Future<void> _loadDebtBalance({bool silent = false}) async {
@@ -63,6 +112,11 @@ class _HomeScreenState extends State<HomeScreen> {
           _withdrawalStatus = (_debtData?['withdrawalStatus'] as String?);
           _debtError = null;
         });
+        
+        // Cache the debt data for offline use
+        if (_debtData != null) {
+          await OfflineCacheService.cacheDebtData(_debtData!);
+        }
       }
     } catch (e) {
       if (mounted && !silent) {
@@ -90,6 +144,14 @@ class _HomeScreenState extends State<HomeScreen> {
         _paymentHistory = payments;
         _statementError = null;
       });
+      
+      // Cache the statement data for offline use
+      if (_costBreakdown != null) {
+        await OfflineCacheService.cacheCostBreakdown(_costBreakdown!);
+      }
+      if (_paymentHistory.isNotEmpty) {
+        await OfflineCacheService.cachePaymentHistory(_paymentHistory);
+      }
     } catch (e) {
       setState(() {
         _statementError = 'Failed to load statement: $e';
@@ -1185,18 +1247,20 @@ class _HomeScreenState extends State<HomeScreen> {
               child: const Icon(Icons.add),
             )
           : null,
-      body: IndexedStack(
-        index: _selectedIndex,
-        children: [
-          _buildDashboard(context, formatter),
-          _buildStatement(context, formatter),
-          const NotificationsScreen(),
-          const AccountScreen(),
-          MoreScreen(
-            withdrawalStatus: _withdrawalStatus,
-            onWithdrawalStatusChanged: _loadDebtBalance,
-          ),
-        ],
+      body: OfflineStatusWidget(
+        child: IndexedStack(
+          index: _selectedIndex,
+          children: [
+            _buildDashboard(context, formatter),
+            _buildStatement(context, formatter),
+            const NotificationsScreen(),
+            const AccountScreen(),
+            MoreScreen(
+              withdrawalStatus: _withdrawalStatus,
+              onWithdrawalStatusChanged: _loadDebtBalance,
+            ),
+          ],
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
