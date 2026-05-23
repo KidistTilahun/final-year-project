@@ -2091,16 +2091,37 @@ router.get('/analytics/debt-overview', async (req, res) => {
       return res.json(cached);
     }
 
-    const collectionsResult = await pool.query(`
-      SELECT COALESCE(SUM(amount), 0) AS total_collections
-      FROM payment_history
-      WHERE UPPER(COALESCE(status, '')) IN ('APPROVED', 'SUCCESS')
-    `);
+    // Check if payment_history has status column (old schema)
+    const paymentCols = await pool.query(
+      `SELECT column_name FROM information_schema.columns 
+       WHERE table_name = 'payment_history' AND column_name = 'status'`
+    );
+    const hasPaymentStatus = paymentCols.rows.length > 0;
+
+    let collectionsQuery;
+    if (hasPaymentStatus) {
+      collectionsQuery = `
+        SELECT COALESCE(SUM(amount), 0) AS total_collections
+        FROM public.payment_history
+        WHERE UPPER(COALESCE(status, '')) IN ('APPROVED', 'SUCCESS')
+        AND deleted_at IS NULL
+      `;
+    } else {
+      // New schema - all payments are considered successful
+      collectionsQuery = `
+        SELECT COALESCE(SUM(amount), 0) AS total_collections
+        FROM public.payment_history
+        WHERE deleted_at IS NULL
+      `;
+    }
+
+    const collectionsResult = await pool.query(collectionsQuery);
 
     const debtResult = await pool.query(`
       SELECT COALESCE(SUM(current_balance), 0) AS outstanding_debt
-      FROM debt_records
+      FROM public.debt_records
       WHERE current_balance > 0
+      AND deleted_at IS NULL
     `);
 
     const payload = {
