@@ -112,4 +112,89 @@ CREATE INDEX IF NOT EXISTS idx_students_department ON public.students (departmen
 CREATE INDEX IF NOT EXISTS idx_students_clearance_status ON public.students (clearance_status);
 CREATE INDEX IF NOT EXISTS idx_students_repayment_start_date ON public.students (repayment_start_date);
 
+-- -----------------------------------------------------------------------------
+-- CONTRACTS: Ensure table exists with correct schema and trigger
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.contracts (
+  contract_id SERIAL PRIMARY KEY,
+  student_id INTEGER NOT NULL REFERENCES public.students(student_id) ON DELETE CASCADE,
+  CONSTRAINT contracts_student_id_key UNIQUE (student_id),
+  university_name VARCHAR(100) NOT NULL DEFAULT 'Hawassa University',
+  program VARCHAR(100) NOT NULL,
+  academic_year VARCHAR(9) NOT NULL,
+  tuition_share_percent NUMERIC(5,2) NOT NULL DEFAULT 15.00,
+  boarding_full_cost BOOLEAN NOT NULL DEFAULT TRUE,
+  signed_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_contracts_student_id ON public.contracts(student_id);
+
+-- Fix timestamp types if they were created incorrectly
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM information_schema.columns WHERE table_name = 'contracts' AND table_schema = 'public' AND column_name = 'signed_at' AND data_type = 'timestamp with time zone') THEN
+    ALTER TABLE public.contracts ALTER COLUMN signed_at TYPE TIMESTAMP WITHOUT TIME ZONE USING signed_at::timestamp without time zone;
+  END IF;
+  
+  IF EXISTS (SELECT FROM information_schema.columns WHERE table_name = 'contracts' AND table_schema = 'public' AND column_name = 'created_at' AND data_type = 'timestamp with time zone') THEN
+    ALTER TABLE public.contracts ALTER COLUMN created_at TYPE TIMESTAMP WITHOUT TIME ZONE USING created_at::timestamp without time zone;
+  END IF;
+  
+  IF EXISTS (SELECT FROM information_schema.columns WHERE table_name = 'contracts' AND table_schema = 'public' AND column_name = 'updated_at' AND data_type = 'timestamp with time zone') THEN
+    ALTER TABLE public.contracts ALTER COLUMN updated_at TYPE TIMESTAMP WITHOUT TIME ZONE USING updated_at::timestamp without time zone;
+  END IF;
+END $$;
+
+-- Create or replace the trigger function
+CREATE OR REPLACE FUNCTION public.create_contract_for_new_student()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  current_year integer;
+  academic_year_text varchar(9);
+BEGIN
+  current_year := EXTRACT(YEAR FROM CURRENT_DATE)::integer;
+  academic_year_text := current_year::text || '/' || (current_year + 1)::text;
+
+  INSERT INTO public.contracts (
+    student_id,
+    university_name,
+    program,
+    academic_year,
+    tuition_share_percent,
+    boarding_full_cost,
+    signed_at,
+    is_active,
+    created_at,
+    updated_at
+  ) VALUES (
+    NEW.student_id,
+    'Hawassa University',
+    COALESCE(NEW.department, 'Unknown Program'),
+    academic_year_text,
+    15.00,
+    TRUE,
+    NOW(),
+    TRUE,
+    NOW(),
+    NOW()
+  )
+  ON CONFLICT (student_id) DO NOTHING;
+
+  RETURN NEW;
+END;
+$$;
+
+-- Drop and recreate the trigger
+DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students;
+
+CREATE TRIGGER trg_create_contract_for_new_student
+AFTER INSERT ON public.students
+FOR EACH ROW
+EXECUTE FUNCTION public.create_contract_for_new_student();
+
 COMMIT;

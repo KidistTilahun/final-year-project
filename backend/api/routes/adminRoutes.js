@@ -271,9 +271,14 @@ async function ensureContractsTable(client) {
     DECLARE
       current_year integer;
       academic_year_text varchar(9);
+      new_data jsonb;
+      program_text varchar(100);
     BEGIN
       current_year := EXTRACT(YEAR FROM CURRENT_DATE)::integer;
       academic_year_text := current_year::text || '/' || (current_year + 1)::text;
+      new_data := to_jsonb(NEW);
+      -- Use JSON lookup so this trigger works with both legacy and normalized students schemas.
+      program_text := COALESCE(new_data ->> 'department', 'Unknown Program');
 
       INSERT INTO public.contracts (
         student_id,
@@ -289,7 +294,7 @@ async function ensureContractsTable(client) {
       ) VALUES (
         NEW.student_id,
         'Hawassa University',
-        COALESCE(NEW.department, 'Unknown Program'),
+        program_text,
         academic_year_text,
         15.00,
         TRUE,
