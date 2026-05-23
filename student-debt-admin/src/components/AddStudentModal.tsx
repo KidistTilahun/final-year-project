@@ -11,7 +11,13 @@ import {
   FormControl,
   InputLabel,
   Select,
+  Box,
+  Typography,
+  IconButton,
+  Tooltip,
 } from '@mui/material';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 import api from '../services/api';
 import { DEPARTMENTS } from '../constants/departments';
 
@@ -19,6 +25,13 @@ interface AddStudentModalProps {
   open: boolean;
   onClose: () => void;
   onStudentAdded: () => void;
+}
+
+interface CreatedStudent {
+  full_name: string;
+  email: string;
+  student_number: string;
+  passwordResetLink: string | null;
 }
 
 export default function AddStudentModal({ open, onClose, onStudentAdded }: AddStudentModalProps) {
@@ -38,6 +51,8 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
   });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [createdStudent, setCreatedStudent] = useState<CreatedStudent | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const handleChange = (field: string, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
@@ -52,32 +67,29 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
     if (!formData.department.trim()) return 'Department is required';
     if (!formData.enrollment_year || isNaN(Number(formData.enrollment_year)))
       return 'Valid enrollment year is required';
-
     if (formData.payment_model !== 'post_graduation') {
       const amount = Number(formData.pre_payment_amount);
-      if (!Number.isFinite(amount) || amount <= 0) {
+      if (!Number.isFinite(amount) || amount <= 0)
         return 'Pre-payment amount is required for pre-payment and hybrid students';
-      }
     }
-
     return '';
   };
 
   const handleSubmit = async () => {
     const validationError = validate();
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
+    if (validationError) { setError(validationError); return; }
 
     setLoading(true);
     setError('');
 
     try {
-      await api.post('/api/admin/students', {
+      const res = await api.post<{
+        success: boolean;
+        student: { full_name: string; email: string; student_number: string };
+        firebase: { status: string; reason: string | null; passwordResetLink: string | null };
+      }>('/api/admin/students', {
         ...formData,
         enrollment_year: Number(formData.enrollment_year),
-        payment_model: formData.payment_model,
         pre_payment_amount:
           formData.payment_model === 'post_graduation' ? 0 : Number(formData.pre_payment_amount),
         pre_payment_date: formData.payment_model === 'post_graduation' ? null : formData.pre_payment_date || null,
@@ -87,7 +99,12 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
       });
 
       onStudentAdded();
-      onClose();
+      setCreatedStudent({
+        full_name: res.data.student.full_name,
+        email: res.data.student.email,
+        student_number: res.data.student.student_number,
+        passwordResetLink: res.data.firebase?.passwordResetLink ?? null,
+      });
     } catch (err: any) {
       console.error('Add student error:', err);
       setError(err.response?.data?.error || 'Failed to add student');
@@ -96,58 +113,137 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
     }
   };
 
+  const handleCopyLink = () => {
+    if (!createdStudent?.passwordResetLink) return;
+    navigator.clipboard.writeText(createdStudent.passwordResetLink).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    });
+  };
+
+  const handleClose = () => {
+    setCreatedStudent(null);
+    setCopied(false);
+    setError('');
+    setFormData({
+      student_number: '',
+      full_name: '',
+      email: '',
+      department: '',
+      enrollment_year: '',
+      campus: 'Main Campus',
+      living_arrangement: 'On-Campus',
+      enrollment_status: 'Active',
+      payment_model: 'post_graduation',
+      pre_payment_amount: '',
+      pre_payment_date: '',
+      preparatory_school: '',
+    });
+    onClose();
+  };
+
+  // ── Success screen ──────────────────────────────────────────────────────────
+  if (createdStudent) {
+    return (
+      <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <CheckCircleOutlineIcon color="success" />
+          Student Created Successfully
+        </DialogTitle>
+        <DialogContent>
+          <Alert severity="success" sx={{ mb: 2 }}>
+            <strong>{createdStudent.full_name}</strong> ({createdStudent.student_number}) has been
+            added. Their Firebase account is ready.
+          </Alert>
+
+          <Typography variant="body2" sx={{ mb: 1 }}>
+            <strong>Email:</strong> {createdStudent.email}
+          </Typography>
+
+          {createdStudent.passwordResetLink ? (
+            <Box sx={{ mt: 2 }}>
+              <Typography variant="body2" fontWeight={700} sx={{ mb: 0.5 }}>
+                Password Setup Link
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+                Share this link with the student so they can set their own password. It expires after
+                one use.
+              </Typography>
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
+                  p: 1.5,
+                  bgcolor: '#f4f7fb',
+                  borderRadius: 2,
+                  border: '1px solid #e0e7ef',
+                  wordBreak: 'break-all',
+                }}
+              >
+                <Typography variant="caption" sx={{ flex: 1, fontFamily: 'monospace' }}>
+                  {createdStudent.passwordResetLink}
+                </Typography>
+                <Tooltip title={copied ? 'Copied!' : 'Copy link'}>
+                  <IconButton size="small" onClick={handleCopyLink}>
+                    <ContentCopyIcon fontSize="small" color={copied ? 'success' : 'inherit'} />
+                  </IconButton>
+                </Tooltip>
+              </Box>
+              <Alert severity="warning" sx={{ mt: 1.5 }} icon={false}>
+                The student must use this link to set their password before they can log in to the
+                mobile app.
+              </Alert>
+            </Box>
+          ) : (
+            <Alert severity="info" sx={{ mt: 2 }}>
+              No password reset link was generated (Firebase may not be configured). Ask the student
+              to use "Forgot password?" on the login screen with their email.
+            </Alert>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={handleClose} variant="contained">Done</Button>
+        </DialogActions>
+      </Dialog>
+    );
+  }
+
+  // ── Form ────────────────────────────────────────────────────────────────────
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
       <DialogTitle>Add New Student</DialogTitle>
       <DialogContent>
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
 
         <TextField
-          autoFocus
-          margin="dense"
-          label="Student ID"
-          fullWidth
+          autoFocus margin="dense" label="Student ID" fullWidth
           value={formData.student_number}
           onChange={(e) => handleChange('student_number', e.target.value)}
           disabled={loading}
         />
         <TextField
-          margin="dense"
-          label="Full Name"
-          fullWidth
+          margin="dense" label="Full Name" fullWidth
           value={formData.full_name}
           onChange={(e) => handleChange('full_name', e.target.value)}
           disabled={loading}
         />
         <TextField
-          margin="dense"
-          label="Email"
-          type="email"
-          fullWidth
+          margin="dense" label="Email" type="email" fullWidth
           value={formData.email}
           onChange={(e) => handleChange('email', e.target.value)}
           disabled={loading}
         />
         <TextField
-          select
-          margin="dense"
-          label="Department"
-          fullWidth
+          select margin="dense" label="Department" fullWidth
           value={formData.department}
           onChange={(e) => handleChange('department', e.target.value)}
           disabled={loading}
         >
-          {DEPARTMENTS.map((department) => (
-            <MenuItem key={department} value={department}>
-              {department}
-            </MenuItem>
-          ))}
+          {DEPARTMENTS.map((d) => <MenuItem key={d} value={d}>{d}</MenuItem>)}
         </TextField>
         <TextField
-          select
-          margin="dense"
-          label="Campus"
-          fullWidth
+          select margin="dense" label="Campus" fullWidth
           value={formData.campus}
           onChange={(e) => handleChange('campus', e.target.value)}
           disabled={loading}
@@ -156,28 +252,20 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
           <MenuItem value="IoT Campus">IoT Campus</MenuItem>
         </TextField>
         <TextField
-          margin="dense"
-          label="Preparatory School"
-          fullWidth
+          margin="dense" label="Preparatory School" fullWidth
           value={formData.preparatory_school}
           onChange={(e) => handleChange('preparatory_school', e.target.value)}
           disabled={loading}
           placeholder="School where preparatory program was completed"
         />
         <TextField
-          margin="dense"
-          label="Enrollment Year"
-          type="number"
-          fullWidth
+          margin="dense" label="Enrollment Year" type="number" fullWidth
           value={formData.enrollment_year}
           onChange={(e) => handleChange('enrollment_year', e.target.value)}
           disabled={loading}
         />
         <TextField
-          select
-          margin="dense"
-          label="Living Arrangement"
-          fullWidth
+          select margin="dense" label="Living Arrangement" fullWidth
           value={formData.living_arrangement}
           onChange={(e) => handleChange('living_arrangement', e.target.value)}
           disabled={loading}
@@ -187,10 +275,7 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
           <MenuItem value="With Family">With Family</MenuItem>
         </TextField>
         <TextField
-          select
-          margin="dense"
-          label="Enrollment Status"
-          fullWidth
+          select margin="dense" label="Enrollment Status" fullWidth
           value={formData.enrollment_status}
           onChange={(e) => handleChange('enrollment_status', e.target.value)}
           disabled={loading}
@@ -223,20 +308,14 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
         {formData.payment_model !== 'post_graduation' && (
           <>
             <TextField
-              margin="dense"
-              label="Pre-Payment Amount (ETB)"
-              type="number"
-              fullWidth
+              margin="dense" label="Pre-Payment Amount (ETB)" type="number" fullWidth
               value={formData.pre_payment_amount}
               onChange={(e) => handleChange('pre_payment_amount', e.target.value)}
               disabled={loading}
               inputProps={{ min: 0, step: '0.01' }}
             />
             <TextField
-              margin="dense"
-              label="Pre-Payment Date"
-              type="date"
-              fullWidth
+              margin="dense" label="Pre-Payment Date" type="date" fullWidth
               value={formData.pre_payment_date}
               onChange={(e) => handleChange('pre_payment_date', e.target.value)}
               disabled={loading}
@@ -246,9 +325,9 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
         )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={loading}>Cancel</Button>
+        <Button onClick={handleClose} disabled={loading}>Cancel</Button>
         <Button onClick={handleSubmit} variant="contained" disabled={loading}>
-          {loading ? 'Adding...' : 'Add Student'}
+          {loading ? 'Creating...' : 'Create Student'}
         </Button>
       </DialogActions>
     </Dialog>

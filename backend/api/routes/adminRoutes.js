@@ -175,7 +175,7 @@ async function createOrResolveFirebaseUid({ studentNumber, email, fullName }) {
   }
 
   try {
-    const { uid } = await createFirebaseUserWithReset({
+    const { uid, passwordResetLink } = await createFirebaseUserWithReset({
       firebaseAdmin,
       email: String(email).trim(),
       displayName: String(fullName).trim(),
@@ -185,15 +185,22 @@ async function createOrResolveFirebaseUid({ studentNumber, email, fullName }) {
       uid,
       source: 'created',
       reason: null,
+      passwordResetLink,
     };
   } catch (error) {
     if (error && error.code === 'auth/email-already-exists') {
       try {
         const existingFirebaseUser = await firebaseAdmin.auth().getUserByEmail(String(email).trim());
+        // Generate a reset link for existing users too so admin can share it
+        let resetLink = null;
+        try {
+          resetLink = await firebaseAdmin.auth().generatePasswordResetLink(String(email).trim());
+        } catch (_) {}
         return {
           uid: existingFirebaseUser.uid,
           source: 'existing',
           reason: null,
+          passwordResetLink: resetLink,
         };
       } catch (lookupError) {
         console.error('Firebase lookup by email failed:', lookupError.message);
@@ -206,6 +213,7 @@ async function createOrResolveFirebaseUid({ studentNumber, email, fullName }) {
       uid: fallbackUid,
       source: 'fallback',
       reason: error && error.code ? error.code : 'firebase-create-failed',
+      passwordResetLink: null,
     };
   }
 }
@@ -1068,6 +1076,7 @@ router.post('/students', async (req, res) => {
         firebaseSync = {
           source: firebaseResult.source,
           reason: firebaseResult.reason,
+          passwordResetLink: firebaseResult.passwordResetLink || null,
         };
       }
     } else {
@@ -1087,6 +1096,7 @@ router.post('/students', async (req, res) => {
       firebaseSync = {
         source: firebaseResult.source,
         reason: firebaseResult.reason,
+        passwordResetLink: firebaseResult.passwordResetLink || null,
       };
     }
 
@@ -1332,6 +1342,7 @@ router.post('/students', async (req, res) => {
       firebase: {
         status: firebaseSync.source,
         reason: firebaseSync.reason,
+        passwordResetLink: firebaseSync.passwordResetLink || null,
       },
     });
   } catch (error) {

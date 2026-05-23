@@ -228,6 +228,51 @@ Both endpoints require `Authorization: Bearer <Firebase ID token>`. Client ident
 
 > **Note**: The Chapa base URL (`https://api.chapa.co/v1`) is hardcoded in the controller and is not overridable via environment variable.
 
+## Admin API
+
+### Student Creation
+
+| Method | Path | Auth |
+|--------|------|------|
+| `POST` | `/api/admin/students` | `admin` role |
+
+Creates a new student record, a linked `users` entry, and a `contracts` row. Also provisions a Firebase Auth account for the student.
+
+**Request body** (required fields):
+```json
+{
+  "email": "student@example.com",
+  "full_name": "Abebe Kebede",
+  "student_number": "HU/2024/001",
+  "department": "Computer Science",
+  "campus": "Main Campus",
+  "enrollment_year": 2024,
+  "living_arrangement": "ON_CAMPUS",
+  "payment_model": "post_graduation"
+}
+```
+
+**Response** (on success):
+```json
+{
+  "success": true,
+  "student": { ... },
+  "firebase": {
+    "status": "created",
+    "reason": null,
+    "passwordResetLink": "https://..."
+  }
+}
+```
+
+The `firebase.passwordResetLink` field contains a Firebase password-reset URL that can be shared with the student so they can set their initial password. It is `null` when the Firebase account already existed (`status: "existing"`) or when Firebase is unavailable and a local fallback UID was used (`status: "fallback"`).
+
+| `firebase.status` | Meaning |
+|-------------------|---------|
+| `"created"` | New Firebase account provisioned; `passwordResetLink` is populated |
+| `"existing"` | Firebase account already existed for this email; link is `null` |
+| `"fallback"` | Firebase Admin not configured or unreachable; local UID used; link is `null` |
+
 ## Finance Reports API
 
 All report endpoints are under `/api/admin/reports/` and require `finance` or `admin` role. Each endpoint returns JSON by default; append `.csv` to the path to download a UTF-8 CSV file (BOM-prefixed for Excel compatibility).
