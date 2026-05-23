@@ -5,12 +5,28 @@ const { CACHE_KEYS, cacheGet, cacheSet, cacheDel } = require('../utils/cache');
 
 const router = express.Router();
 
-// Supabase uses "semester_amounts" as an internal view name.
-// Our app table is "hu_semester_amounts" to avoid the collision.
-const TABLE = 'hu_semester_amounts';
+// Supabase exposes "semester_amounts" as a view; the real backing table is
+// "_semester_amounts_data". We detect which one to use at startup.
+// For reads we always use the view (it works fine); for writes we use the
+// raw table when the view is detected.
+let _writeTable = null;   // resolved once, then cached
+let _schemaPromise = null; // schema introspection cached for process lifetime
 
-// One schema introspection per process lifetime (Promise-cached).
-let _schemaPromise = null;
+async function resolveWriteTable() {
+  if (_writeTable) return _writeTable;
+
+  const result = await pool.query(`
+    SELECT relkind FROM pg_class
+    JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+    WHERE pg_namespace.nspname = 'public'
+      AND pg_class.relname = 'semester_amounts'
+  `);
+
+  const relkind = result.rows[0]?.relkind;
+  // 'v' = view, 'r' = ordinary table
+  _writeTable = relkind === 'v' ? '_semester_amounts_data' : 'semester_amounts';
+  return _writeTable;
+}
 
 async function getSchema() {
   if (!_schemaPromise) {
@@ -19,8 +35,7 @@ async function getSchema() {
         `SELECT column_name, data_type
          FROM information_schema.columns
          WHERE table_schema = 'public'
-           AND table_name = $1`,
-        [TABLE]
+           AND table_name = 'semester_amounts'`
       )
       .then((result) => {
         const columns = new Set(result.rows.map((r) => r.column_name));
@@ -47,7 +62,7 @@ async function getSchema() {
         };
       })
       .catch((err) => {
-        _schemaPromise = null; // allow retry on next request
+        _schemaPromise = null;
         throw err;
       });
   }
@@ -79,18 +94,19 @@ router.get('/', requireRoles(['admin', 'finance', 'department_head']), async (re
     if (cached) return res.json(cached);
 
     const schema = await getSchema();
-    const idExpr            = schema.idColumn          ? schema.idColumn          : 'NULL::integer';
-    const programTypeExpr   = schema.programTypeColumn ? schema.programTypeColumn : "'Unknown'::text";
-    const effectiveFromExpr = schema.hasEffectiveFrom  ? 'effective_from'         : 'NULL::date';
-    const createdAtExpr     = schema.hasCreatedAt      ? 'created_at'             : 'NULL::timestamp';
-    const updatedAtExpr     = schema.hasUpdatedAt      ? 'updated_at'             : 'NULL::timestamp';
-    const healthExpr        = schema.hasHealthInsuranceFee
+    const idExpr          = schema.idColumn          ? schema.idColumn          : 'NULL::integer';
+    const programTypeExpr = schema.programTypeColumn ? schema.programTypeColumn : "'Unknown'::text";
+    const effectiveFromExpr = schema.hasEffectiveFrom ? 'effective_from'        : 'NULL::date';
+    const createdAtExpr   = schema.hasCreatedAt      ? 'created_at'             : 'NULL::timestamp';
+    const updatedAtExpr   = schema.hasUpdatedAt      ? 'updated_at'             : 'NULL::timestamp';
+    const healthExpr      = schema.hasHealthInsuranceFee
       ? 'health_insurance_fee'
       : '0.00::numeric AS health_insurance_fee';
-    const otherFeesExpr     = schema.hasOtherFees
+    const otherFeesExpr   = schema.hasOtherFees
       ? 'other_fees'
       : '0.00::numeric AS other_fees';
 
+    // Always read from the view — it works fine for SELECTs
     const result = await pool.query(
       `SELECT
          ${idExpr} AS id,
@@ -105,7 +121,7 @@ router.get('/', requireRoles(['admin', 'finance', 'department_head']), async (re
          ${effectiveFromExpr} AS effective_from,
          ${createdAtExpr} AS created_at,
          ${updatedAtExpr} AS updated_at
-       FROM public.${TABLE}
+       FROM public.semester_amounts
        ${schema.hasDeletedAt ? 'WHERE deleted_at IS NULL' : ''}
        ORDER BY academic_year DESC, campus ASC, program_type ASC`
     );
@@ -152,11 +168,10 @@ router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
       return res.status(400).json({ error: 'All fee values must be valid non-negative numbers' });
     }
 
-    const schema = await getSchema();
+    const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);
+
     if (!schema.programTypeColumn) {
-      return res.status(500).json({
-        error: `${TABLE} table is missing program_type/program column`,
-      });
+      return res.status(500).json({ error: 'semester_amounts table is missing program_type column' });
     }
 
     let normalizedYear;
@@ -166,10 +181,14 @@ router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
       return res.status(400).json({ error: e.message });
     }
 
-    const cols = ['academic_year', 'campus', schema.programTypeColumn,
-                  'tuition_cost_per_year', 'boarding_cost_per_year', 'food_cost_per_month'];
-    const vals = [normalizedYear, String(campus).trim(), String(program_type).trim(),
-                  tuitionCost, boardingCost, foodCost];
+    const cols = [
+      'academic_year', 'campus', schema.programTypeColumn,
+      'tuition_cost_per_year', 'boarding_cost_per_year', 'food_cost_per_month',
+    ];
+    const vals = [
+      normalizedYear, String(campus).trim(), String(program_type).trim(),
+      tuitionCost, boardingCost, foodCost,
+    ];
 
     if (schema.hasHealthInsuranceFee) { cols.push('health_insurance_fee'); vals.push(healthFee); }
     if (schema.hasOtherFees)          { cols.push('other_fees');           vals.push(otherFee); }
@@ -177,22 +196,21 @@ router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
     if (schema.hasCreatedAt)          { cols.push('created_at');           vals.push(new Date()); }
     if (schema.hasUpdatedAt)          { cols.push('updated_at');           vals.push(new Date()); }
 
-    // Correct parameterized placeholders: $1, $2, …
     const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
 
-    const idExpr            = schema.idColumn          ? schema.idColumn          : 'NULL::integer';
-    const programTypeExpr   = schema.programTypeColumn;
-    const effectiveFromExpr = schema.hasEffectiveFrom  ? 'effective_from'         : 'NULL::date';
-    const createdAtExpr     = schema.hasCreatedAt      ? 'created_at'             : 'NULL::timestamp';
-    const updatedAtExpr     = schema.hasUpdatedAt      ? 'updated_at'             : 'NULL::timestamp';
-    const healthExpr        = schema.hasHealthInsuranceFee
+    const idExpr          = schema.idColumn          ? schema.idColumn          : 'NULL::integer';
+    const programTypeExpr = schema.programTypeColumn;
+    const effectiveFromExpr = schema.hasEffectiveFrom ? 'effective_from'        : 'NULL::date';
+    const createdAtExpr   = schema.hasCreatedAt      ? 'created_at'             : 'NULL::timestamp';
+    const updatedAtExpr   = schema.hasUpdatedAt      ? 'updated_at'             : 'NULL::timestamp';
+    const healthExpr      = schema.hasHealthInsuranceFee
       ? 'health_insurance_fee'
       : '0.00::numeric AS health_insurance_fee';
-    const otherFeesExpr     = schema.hasOtherFees ? 'other_fees' : '0.00::numeric AS other_fees';
+    const otherFeesExpr   = schema.hasOtherFees ? 'other_fees' : '0.00::numeric AS other_fees';
 
     const result = await pool.query(
       `WITH inserted AS (
-         INSERT INTO public.${TABLE} (${cols.join(', ')})
+         INSERT INTO public.${writeTable} (${cols.join(', ')})
          VALUES (${placeholders})
          RETURNING *
        )
@@ -265,11 +283,10 @@ router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
       return res.status(400).json({ error: 'All fee values must be valid non-negative numbers' });
     }
 
-    const schema = await getSchema();
+    const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);
+
     if (!schema.idColumn || !schema.programTypeColumn) {
-      return res.status(500).json({
-        error: `${TABLE} table is missing id or program_type column`,
-      });
+      return res.status(500).json({ error: 'semester_amounts table is missing id or program_type column' });
     }
 
     let normalizedYear;
@@ -279,38 +296,35 @@ router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
       return res.status(400).json({ error: e.message });
     }
 
-    // Build SET clauses with correct $N placeholders
     const setClauses = [
-      'academic_year = $1',
-      'campus = $2',
-      `${schema.programTypeColumn} = $3`,
-      'tuition_cost_per_year = $4',
-      'boarding_cost_per_year = $5',
-      'food_cost_per_month = $6',
+      'academic_year = $1', 'campus = $2', `${schema.programTypeColumn} = $3`,
+      'tuition_cost_per_year = $4', 'boarding_cost_per_year = $5', 'food_cost_per_month = $6',
     ];
-    const vals = [normalizedYear, String(campus).trim(), String(program_type).trim(),
-                  tuitionCost, boardingCost, foodCost];
+    const vals = [
+      normalizedYear, String(campus).trim(), String(program_type).trim(),
+      tuitionCost, boardingCost, foodCost,
+    ];
 
     if (schema.hasHealthInsuranceFee) { setClauses.push(`health_insurance_fee = $${vals.length + 1}`); vals.push(healthFee); }
     if (schema.hasOtherFees)          { setClauses.push(`other_fees = $${vals.length + 1}`);           vals.push(otherFee); }
     if (schema.hasEffectiveFrom)      { setClauses.push(`effective_from = $${vals.length + 1}`);       vals.push(effective_from); }
     if (schema.hasUpdatedAt)          { setClauses.push('updated_at = NOW()'); }
 
-    vals.push(id); // last param = WHERE id
+    vals.push(id);
 
-    const idExpr            = schema.idColumn;
-    const programTypeExpr   = schema.programTypeColumn;
-    const effectiveFromExpr = schema.hasEffectiveFrom  ? 'effective_from'  : 'NULL::date';
-    const createdAtExpr     = schema.hasCreatedAt      ? 'created_at'      : 'NULL::timestamp';
-    const updatedAtExpr     = schema.hasUpdatedAt      ? 'updated_at'      : 'NULL::timestamp';
-    const healthExpr        = schema.hasHealthInsuranceFee
+    const idExpr          = schema.idColumn;
+    const programTypeExpr = schema.programTypeColumn;
+    const effectiveFromExpr = schema.hasEffectiveFrom ? 'effective_from'  : 'NULL::date';
+    const createdAtExpr   = schema.hasCreatedAt      ? 'created_at'       : 'NULL::timestamp';
+    const updatedAtExpr   = schema.hasUpdatedAt      ? 'updated_at'       : 'NULL::timestamp';
+    const healthExpr      = schema.hasHealthInsuranceFee
       ? 'health_insurance_fee'
       : '0.00::numeric AS health_insurance_fee';
-    const otherFeesExpr     = schema.hasOtherFees ? 'other_fees' : '0.00::numeric AS other_fees';
+    const otherFeesExpr   = schema.hasOtherFees ? 'other_fees' : '0.00::numeric AS other_fees';
 
     const result = await pool.query(
       `WITH updated AS (
-         UPDATE public.${TABLE}
+         UPDATE public.${writeTable}
          SET ${setClauses.join(', ')}
          WHERE ${schema.idColumn}::text = $${vals.length}
          RETURNING *
@@ -358,9 +372,10 @@ router.delete('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
     const id = String(req.params.id || '').trim();
     if (!id) return res.status(400).json({ error: 'Invalid semester amount id' });
 
-    const schema = await getSchema();
+    const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);
+
     if (!schema.idColumn) {
-      return res.status(500).json({ error: `${TABLE} table is missing id column` });
+      return res.status(500).json({ error: 'semester_amounts table is missing id column' });
     }
 
     const whereClause = `${schema.idColumn}::text = $1`;
@@ -368,7 +383,7 @@ router.delete('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
 
     if (schema.hasDeletedAt) {
       result = await pool.query(
-        `UPDATE public.${TABLE}
+        `UPDATE public.${writeTable}
          SET deleted_at = NOW()${schema.hasUpdatedAt ? ', updated_at = NOW()' : ''}
          WHERE ${whereClause}
          RETURNING ${schema.idColumn} AS id`,
@@ -376,7 +391,7 @@ router.delete('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
       );
     } else {
       result = await pool.query(
-        `DELETE FROM public.${TABLE}
+        `DELETE FROM public.${writeTable}
          WHERE ${whereClause}
          RETURNING ${schema.idColumn} AS id`,
         [id]

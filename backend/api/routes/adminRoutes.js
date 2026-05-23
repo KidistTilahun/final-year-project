@@ -2227,7 +2227,7 @@ router.post('/debt/reconcile', async (req, res) => {
 
     const hasSemesterAmounts = (
       await client.query(
-        `SELECT to_regclass('public.hu_semester_amounts') AS table_name`
+        `SELECT to_regclass('public.semester_amounts') AS table_name`
       )
     ).rows[0].table_name;
 
@@ -2240,7 +2240,7 @@ router.post('/debt/reconcile', async (req, res) => {
     if (!hasSemesterAmounts && !hasCostShares) {
       await client.query('ROLLBACK');
       return res.status(400).json({
-        error: 'Neither hu_semester_amounts nor cost_shares tables are available for reconciliation.',
+        error: 'Neither semester_amounts nor cost_shares tables are available for reconciliation.',
       });
     }
 
@@ -2300,7 +2300,7 @@ router.post('/debt/reconcile', async (req, res) => {
                health_insurance_fee,
                other_fees,
                effective_from
-             FROM public.hu_semester_amounts
+             FROM public.semester_amounts
              ORDER BY effective_from DESC, id DESC`
           )
         ).rows

@@ -113,6 +113,6 @@ The complete schema is in `backend/database/complete_schema.sql`. It creates:
 | `payment_history` | All payment submissions |
 | `contracts` | Student cost-sharing contracts |
 | `cost_shares` | Cost config by program and year |
-| `hu_semester_amounts` | Per-semester amounts by campus (renamed from `semester_amounts` to avoid collision with a Supabase internal view) |
+| `semester_amounts` | Per-semester amounts by campus and program type. On Supabase this is exposed as a view; the backing table is `_semester_amounts_data`. The API detects this automatically and routes writes to the correct table. |
 | `app_notifications` | In-app push notifications (renamed from `notifications` to avoid collision with Supabase's built-in realtime view) |
 | `fayda_config` | National ID integration config |
