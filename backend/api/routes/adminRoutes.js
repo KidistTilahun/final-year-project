@@ -247,11 +247,11 @@ async function ensureContractsTable(client) {
       program VARCHAR(100) NOT NULL,
       academic_year VARCHAR(9) NOT NULL,
       tuition_share_percent NUMERIC(5,2) NOT NULL DEFAULT 15.00,
-      boarding_full_cost BOOLEAN NOT NULL DEFAULT true,
-      signed_at TIMESTAMP NOT NULL DEFAULT NOW(),
-      is_active BOOLEAN NOT NULL DEFAULT true,
-      created_at TIMESTAMP DEFAULT NOW(),
-      updated_at TIMESTAMP DEFAULT NOW()
+      boarding_full_cost BOOLEAN NOT NULL DEFAULT TRUE,
+      signed_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+      updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
     )
   `);
 
@@ -292,9 +292,9 @@ async function ensureContractsTable(client) {
         COALESCE(NEW.department, 'Unknown Program'),
         academic_year_text,
         15.00,
-        true,
+        TRUE,
         NOW(),
-        true,
+        TRUE,
         NOW(),
         NOW()
       )
