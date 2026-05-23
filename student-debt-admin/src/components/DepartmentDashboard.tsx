@@ -19,6 +19,7 @@ import {
   TextField,
 } from '@mui/material'
 import api from '../services/api'
+import { useAuth } from '../contexts/AuthContext'
 
 interface DepartmentStudent {
   student_id: number
@@ -34,6 +35,7 @@ interface DepartmentStudent {
 }
 
 export default function DepartmentDashboard() {
+  const { department: userDepartment, role } = useAuth()
   const [students, setStudents] = useState<DepartmentStudent[]>([])
   const [department, setDepartment] = useState('')
   const [loading, setLoading] = useState(true)
@@ -44,22 +46,39 @@ export default function DepartmentDashboard() {
   })
 
   const loadStudents = async () => {
+    const dept = String(userDepartment || '').trim()
+    if (!dept) {
+      setStudents([])
+      setDepartment('')
+      setLoading(false)
+      return
+    }
+
     setLoading(true)
     try {
       const response = await api.get<{ success: true; department: string; students: DepartmentStudent[] }>(
-        '/api/department/students'
+        '/api/department/students',
+        { params: { department: dept } }
       )
       setStudents(response.data.students)
       setDepartment(response.data.department)
-    } catch (error) {
+    } catch (error: unknown) {
       console.error('Failed to load department students:', error)
-      setSnackbar({ open: true, message: 'Failed to load department students', severity: 'error' })
+      const message =
+        (error as { response?: { data?: { error?: string } } })?.response?.data?.error ||
+        'Failed to load department students'
+      setSnackbar({ open: true, message, severity: 'error' })
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
+    if (!userDepartment) {
+      setLoading(false)
+      return
+    }
+
     loadStudents()
 
     const interval = setInterval(() => {
@@ -67,7 +86,7 @@ export default function DepartmentDashboard() {
     }, 30000)
 
     return () => clearInterval(interval)
-  }, [])
+  }, [userDepartment, role])
 
   const handleWithdrawalDecision = async (studentId: number, approved: boolean) => {
     try {
@@ -138,8 +157,14 @@ export default function DepartmentDashboard() {
         Department Head Dashboard
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-        Department: {department || 'Not assigned'}
+        Department: {department || userDepartment || 'Not assigned'}
       </Typography>
+
+      {!userDepartment ? (
+        <Alert severity="warning" sx={{ mb: 2 }}>
+          Your account has no department assigned. Ask an admin to set the department on your user profile.
+        </Alert>
+      ) : null}
 
       {loading ? (
         <Alert severity="info">Loading department students...</Alert>

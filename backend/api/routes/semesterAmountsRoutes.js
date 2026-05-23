@@ -53,6 +53,12 @@ async function getSchema() {
             : columns.has('program')
             ? 'program'
             : null,
+          hasStudentId:          columns.has('student_id'),
+          hasSemester:           columns.has('semester'),
+          hasTuitionSharePercent: columns.has('tuition_share_percent'),
+          hasTuitionPerSemester: columns.has('tuition_cost_per_semester'),
+          hasBoardingPerSemester: columns.has('boarding_cost_per_semester'),
+          hasFoodPerSemester:    columns.has('food_cost_per_semester'),
           hasEffectiveFrom:      columns.has('effective_from'),
           hasCreatedAt:          columns.has('created_at'),
           hasUpdatedAt:          columns.has('updated_at'),
@@ -83,6 +89,42 @@ function normalizeAcademicYear(value, isInt) {
     );
   }
   return year;
+}
+
+/** Department templates use student_id IS NULL on Supabase legacy schema. */
+function departmentTemplateWhere(schema) {
+  const parts = [];
+  if (schema.hasDeletedAt) parts.push('deleted_at IS NULL');
+  if (schema.hasStudentId) parts.push('student_id IS NULL');
+  return parts.length ? `WHERE ${parts.join(' AND ')}` : '';
+}
+
+/**
+ * Supabase _semester_amounts_data mixes per-student rows with department templates.
+ * Fill legacy NOT NULL per-semester columns from yearly/monthly admin inputs.
+ */
+function appendLegacySemesterColumns(schema, cols, vals, fees) {
+  const { tuitionCost, boardingCost, foodCost } = fees;
+  if (schema.hasStudentId) {
+    cols.push('student_id');
+    vals.push(null);
+  }
+  if (schema.hasSemester) {
+    cols.push('semester');
+    vals.push(null);
+  }
+  if (schema.hasTuitionPerSemester) {
+    cols.push('tuition_cost_per_semester');
+    vals.push(tuitionCost / 2);
+  }
+  if (schema.hasBoardingPerSemester) {
+    cols.push('boarding_cost_per_semester');
+    vals.push(boardingCost / 2);
+  }
+  if (schema.hasFoodPerSemester) {
+    cols.push('food_cost_per_semester');
+    vals.push(foodCost * 4);
+  }
 }
 
 router.use(authenticateRequest);
@@ -122,7 +164,7 @@ router.get('/', requireRoles(['admin', 'finance', 'department_head']), async (re
          ${createdAtExpr} AS created_at,
          ${updatedAtExpr} AS updated_at
        FROM public.semester_amounts
-       ${schema.hasDeletedAt ? 'WHERE deleted_at IS NULL' : ''}
+       ${departmentTemplateWhere(schema)}
        ORDER BY academic_year DESC, campus ASC, program_type ASC`
     );
 
@@ -193,6 +235,7 @@ router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
     if (schema.hasHealthInsuranceFee) { cols.push('health_insurance_fee'); vals.push(healthFee); }
     if (schema.hasOtherFees)          { cols.push('other_fees');           vals.push(otherFee); }
     if (schema.hasEffectiveFrom)      { cols.push('effective_from');       vals.push(effective_from); }
+    appendLegacySemesterColumns(schema, cols, vals, { tuitionCost, boardingCost, foodCost });
     if (schema.hasCreatedAt)          { cols.push('created_at');           vals.push(new Date()); }
     if (schema.hasUpdatedAt)          { cols.push('updated_at');           vals.push(new Date()); }
 
@@ -308,10 +351,23 @@ router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
     if (schema.hasHealthInsuranceFee) { setClauses.push(`health_insurance_fee = $${vals.length + 1}`); vals.push(healthFee); }
     if (schema.hasOtherFees)          { setClauses.push(`other_fees = $${vals.length + 1}`);           vals.push(otherFee); }
     if (schema.hasEffectiveFrom)      { setClauses.push(`effective_from = $${vals.length + 1}`);       vals.push(effective_from); }
+    if (schema.hasTuitionPerSemester) {
+      setClauses.push(`tuition_cost_per_semester = $${vals.length + 1}`);
+      vals.push(tuitionCost / 2);
+    }
+    if (schema.hasBoardingPerSemester) {
+      setClauses.push(`boarding_cost_per_semester = $${vals.length + 1}`);
+      vals.push(boardingCost / 2);
+    }
+    if (schema.hasFoodPerSemester) {
+      setClauses.push(`food_cost_per_semester = $${vals.length + 1}`);
+      vals.push(foodCost * 4);
+    }
     if (schema.hasUpdatedAt)          { setClauses.push('updated_at = NOW()'); }
 
     vals.push(id);
 
+    const templateFilter = schema.hasStudentId ? ' AND student_id IS NULL' : '';
     const idExpr          = schema.idColumn;
     const programTypeExpr = schema.programTypeColumn;
     const effectiveFromExpr = schema.hasEffectiveFrom ? 'effective_from'  : 'NULL::date';
@@ -326,7 +382,7 @@ router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
       `WITH updated AS (
          UPDATE public.${writeTable}
          SET ${setClauses.join(', ')}
-         WHERE ${schema.idColumn}::text = $${vals.length}
+         WHERE ${schema.idColumn}::text = $${vals.length}${templateFilter}
          RETURNING *
        )
        SELECT
@@ -378,7 +434,8 @@ router.delete('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
       return res.status(500).json({ error: 'semester_amounts table is missing id column' });
     }
 
-    const whereClause = `${schema.idColumn}::text = $1`;
+    const templateFilter = schema.hasStudentId ? ' AND student_id IS NULL' : '';
+    const whereClause = `${schema.idColumn}::text = $1${templateFilter}`;
     let result;
 
     if (schema.hasDeletedAt) {
