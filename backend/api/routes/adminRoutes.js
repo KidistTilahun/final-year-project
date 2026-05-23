@@ -428,9 +428,13 @@ router.get('/students', async (req, res) => {
       [[
         'full_name',
         'email',
+        'department',
         'enrollment_year',
         'batch_year',
         'campus',
+        'living_arrangement',
+        'enrollment_status',
+        'created_at',
         'updated_at',
       ]]
     );
@@ -441,9 +445,13 @@ router.get('/students', async (req, res) => {
 
     const hasStudentFullName = availableColumns.has('full_name');
     const hasStudentEmail = availableColumns.has('email');
+    const hasDepartment = availableColumns.has('department');
     const hasEnrollmentYear = availableColumns.has('enrollment_year');
     const hasBatchYear = availableColumns.has('batch_year');
     const hasCampus = availableColumns.has('campus');
+    const hasLivingArrangement = availableColumns.has('living_arrangement');
+    const hasEnrollmentStatus = availableColumns.has('enrollment_status');
+    const hasCreatedAt = availableColumns.has('created_at');
     const hasUpdatedAt = availableColumns.has('updated_at');
 
     const fullNameExpr = hasStudentFullName
@@ -455,7 +463,17 @@ router.get('/students', async (req, res) => {
       : hasBatchYear
       ? 's.batch_year'
       : 'NULL::integer';
+    const departmentExpr = hasDepartment ? 's.department' : 'NULL::text';
     const campusExpr = hasCampus ? 's.campus' : "'Main Campus'::text";
+    const livingArrangementExpr = hasLivingArrangement
+      ? 's.living_arrangement'
+      : 'NULL::text';
+    const enrollmentStatusExpr = hasEnrollmentStatus
+      ? 's.enrollment_status'
+      : 'NULL::text';
+    const createdAtExpr = hasCreatedAt
+      ? 's.created_at'
+      : 'NULL::timestamp';
     const updatedAtExpr = hasUpdatedAt
       ? 's.updated_at'
       : 'NULL::timestamp';
@@ -468,12 +486,12 @@ router.get('/students', async (req, res) => {
         s.student_number,
         ${fullNameExpr} AS full_name,
         ${emailExpr} AS email,
-        s.department,
+        ${departmentExpr} AS department,
         ${yearExpr} AS enrollment_year,
         ${campusExpr} AS campus,
-        s.living_arrangement,
-        s.enrollment_status,
-        s.created_at,
+        ${livingArrangementExpr} AS living_arrangement,
+        ${enrollmentStatusExpr} AS enrollment_status,
+        ${createdAtExpr} AS created_at,
         ${updatedAtExpr} AS updated_at
       FROM public.students s
       ${needsUsersJoin ? 'LEFT JOIN public.users u ON s.user_id = u.user_id' : ''}
@@ -1019,10 +1037,14 @@ router.post('/students', async (req, res) => {
       'full_name',
       'email',
       'department',
+      'department_id',
       'enrollment_year',
+      'batch_year',
       'campus',
+      'campus_id',
       'living_arrangement',
       'enrollment_status',
+      'enrollment_status_id',
       'payment_model',
       'pre_payment_amount',
       'pre_payment_date',
@@ -1042,17 +1064,111 @@ router.post('/students', async (req, res) => {
       }
     };
 
+    const tableExists = async (tableName) => {
+      const result = await client.query(`SELECT to_regclass($1) AS table_name`, [`public.${tableName}`]);
+      return !!result.rows[0]?.table_name;
+    };
+
+    const resolveLookupId = async ({ tableName, idColumn, nameColumn, value, defaultCodePrefix }) => {
+      if (!value || !(await tableExists(tableName))) {
+        return null;
+      }
+
+      const selectResult = await client.query(
+        `SELECT ${idColumn} AS id
+         FROM public.${tableName}
+         WHERE LOWER(${nameColumn}) = LOWER($1)
+         LIMIT 1`,
+        [value]
+      );
+
+      if (selectResult.rows.length > 0) {
+        return selectResult.rows[0].id;
+      }
+
+      const codeColumn =
+        tableName === 'enrollment_statuses'
+          ? null
+          : tableName === 'living_arrangements'
+            ? null
+            : `${nameColumn.replace('_name', '_code')}`;
+
+      if (codeColumn) {
+        const code = `${defaultCodePrefix}_${String(value)
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9]+/g, '_')
+          .slice(0, 50)}`;
+
+        const insertResult = await client.query(
+          `INSERT INTO public.${tableName} (${nameColumn}, ${codeColumn}, created_at, updated_at)
+           VALUES ($1, $2, NOW(), NOW())
+           RETURNING ${idColumn} AS id`,
+          [value, code]
+        );
+        return insertResult.rows[0].id;
+      }
+
+      const insertResult = await client.query(
+        `INSERT INTO public.${tableName} (${nameColumn}, created_at, updated_at)
+         VALUES ($1, NOW(), NOW())
+         RETURNING ${idColumn} AS id`,
+        [value]
+      );
+      return insertResult.rows[0].id;
+    };
+
     const normalizedCampus = normalizeCampus(campus);
+    const normalizedEnrollmentStatus = normalizeEnrollmentStatus(enrollment_status);
+
+    const needsDepartmentId = availableStudentColumns.has('department_id') && !availableStudentColumns.has('department');
+    const needsCampusId = availableStudentColumns.has('campus_id') && !availableStudentColumns.has('campus');
+    const needsEnrollmentStatusId =
+      availableStudentColumns.has('enrollment_status_id') && !availableStudentColumns.has('enrollment_status');
+
+    const resolvedDepartmentId = needsDepartmentId
+      ? await resolveLookupId({
+          tableName: 'departments',
+          idColumn: 'department_id',
+          nameColumn: 'department_name',
+          value: department,
+          defaultCodePrefix: 'DEPT',
+        })
+      : null;
+
+    const resolvedCampusId = needsCampusId
+      ? await resolveLookupId({
+          tableName: 'campuses',
+          idColumn: 'campus_id',
+          nameColumn: 'campus_name',
+          value: normalizedCampus,
+          defaultCodePrefix: 'CMP',
+        })
+      : null;
+
+    const resolvedEnrollmentStatusId = needsEnrollmentStatusId
+      ? await resolveLookupId({
+          tableName: 'enrollment_statuses',
+          idColumn: 'status_id',
+          nameColumn: 'status_name',
+          value: normalizedEnrollmentStatus,
+          defaultCodePrefix: 'EST',
+        })
+      : null;
 
     addStudentColumn('user_id', userId);
     addStudentColumn('student_number', student_number);
     addStudentColumn('full_name', full_name);
     addStudentColumn('email', email);
     addStudentColumn('department', department);
+    addStudentColumn('department_id', resolvedDepartmentId);
     addStudentColumn('enrollment_year', Number(enrollment_year));
+    addStudentColumn('batch_year', Number(enrollment_year));
     addStudentColumn('campus', normalizedCampus);
+    addStudentColumn('campus_id', resolvedCampusId);
     addStudentColumn('living_arrangement', normalizeLivingArrangement(living_arrangement));
-    addStudentColumn('enrollment_status', normalizeEnrollmentStatus(enrollment_status));
+    addStudentColumn('enrollment_status', normalizedEnrollmentStatus);
+    addStudentColumn('enrollment_status_id', resolvedEnrollmentStatusId);
     addStudentColumn('payment_model', normalizedPaymentModel);
 
     if (normalizedPaymentModel !== 'post_graduation') {
