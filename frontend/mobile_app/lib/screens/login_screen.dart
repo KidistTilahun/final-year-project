@@ -17,6 +17,37 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _isLoading = false;
 
+  Future<void> _resetPassword() async {
+    final email = _emailController.text.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter your email address above, then tap Forgot password'),
+        ),
+      );
+      return;
+    }
+
+    try {
+      await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Password reset email sent to $email'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } on FirebaseAuthException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message ?? 'Could not send reset email'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   Future<void> _signIn() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -48,23 +79,29 @@ class _LoginScreenState extends State<LoginScreen> {
       String message = 'Authentication failed';
       switch (e.code) {
         case 'user-not-found':
-          message = 'No account found with this email';
-          break;
         case 'wrong-password':
-          message = 'Incorrect password';
+        case 'invalid-credential':
+        case 'INVALID_LOGIN_CREDENTIALS':
+          // Firebase Email Enumeration Protection merges these into one code
+          message = 'Incorrect email or password';
           break;
         case 'invalid-email':
           message = e.message ?? 'Invalid email format';
           break;
         case 'user-disabled':
-          message = 'This account has been disabled';
+          message = 'This account has been disabled. Contact your administrator';
           break;
         case 'network-request-failed':
-          message = 'Network error. Check internet connection';
+          message = 'Network error. Check your internet connection';
           break;
         case 'too-many-requests':
-          message = 'Too many attempts. Try again later';
+          message = 'Too many failed attempts. Please try again later';
           break;
+        case 'operation-not-allowed':
+          message = 'Email/password login is not enabled. Contact support';
+          break;
+        default:
+          message = e.message ?? 'Authentication failed (${e.code})';
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(message), backgroundColor: Colors.red),
@@ -138,6 +175,11 @@ class _LoginScreenState extends State<LoginScreen> {
                         style: TextStyle(fontSize: 18),
                       ),
                     ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _isLoading ? null : _resetPassword,
+                child: const Text('Forgot password?'),
+              ),
             ],
           ),
         ),
