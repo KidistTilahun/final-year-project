@@ -170,7 +170,7 @@ app.get('/api/health/full', async (req, res) => {
          (SELECT COUNT(*) FROM public.users WHERE role != 'student') AS admin_users,
          (SELECT COUNT(*) FROM public.students) AS students,
          (SELECT COUNT(*) FROM public.debt_records) AS debt_records,
-         (SELECT COUNT(*) FROM public.semester_amounts) AS semester_amounts`
+         (SELECT COUNT(*) FROM public.hu_semester_amounts) AS semester_amounts`
     );
     results.checks.seed_data = {
       admin_users: Number(seedCheck.rows[0].admin_users),

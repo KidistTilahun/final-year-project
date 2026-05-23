@@ -588,7 +588,7 @@ Major version upgrades are tested in a separate branch before merging to `master
 **Policy Updates**
 
 When the Ethiopian Council of Ministers updates cost-sharing regulations, the system can be updated by:
-- Modifying the `semester_amounts` table via the admin dashboard's Semester Amounts configuration
+- Modifying the `hu_semester_amounts` table via the admin dashboard's Semester Amounts configuration
 - Adjusting the `tuition_share_percent` in the `contracts` table for affected students
 - No code changes are required for standard policy parameter updates
 
@@ -694,7 +694,7 @@ The system is deployed on Render's cloud platform with automatic deployments fro
 | `payment_history` | All payment submissions with status, method, and proof URL |
 | `contracts` | Student cost-sharing contracts with tuition share percentage |
 | `cost_shares` | Cost configuration by program and academic year |
-| `semester_amounts` | Per-semester cost amounts by campus and program type |
+| `hu_semester_amounts` | Per-semester cost amounts by campus and program type (renamed from `semester_amounts` to avoid collision with a Supabase internal view) |
 | `notifications` | In-app notifications stored by Firebase UID |
 
 ### Appendix B: API Endpoint Summary

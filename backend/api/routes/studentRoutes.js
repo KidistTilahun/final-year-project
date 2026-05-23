@@ -130,7 +130,7 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
     const costCols = await getAvailableColumns('cost_shares', ['campus', 'food_cost_per_month']);
     const contractCols = await getAvailableColumns('contracts', ['is_active', 'academic_year', 'tuition_share_percent']);
     const hasSemesterAmountsTable = (
-      await pool.query(`SELECT to_regclass('public.semester_amounts') AS table_name`)
+      await pool.query(`SELECT to_regclass('public.hu_semester_amounts') AS table_name`)
     ).rows[0].table_name;
 
     const hasStudentFullName = studentCols.has('full_name');
@@ -192,7 +192,7 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
              food_cost_per_month,
              health_insurance_fee,
              other_fees
-           FROM public.semester_amounts
+           FROM public.hu_semester_amounts
            WHERE academic_year = $1
              AND campus = $2
              AND program_type = $3
@@ -209,7 +209,7 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
                food_cost_per_month,
                health_insurance_fee,
                other_fees
-             FROM public.semester_amounts
+             FROM public.hu_semester_amounts
              WHERE academic_year = $1
              ORDER BY effective_from DESC
              LIMIT 1`,

@@ -51,7 +51,7 @@ async function calculateFinalWithdrawalSettlement(studentId) {
     'tuition_share_percent',
     'payment_model',
   ]);
-  const semesterCols = await getAvailableColumns('semester_amounts', [
+  const semesterCols = await getAvailableColumns('hu_semester_amounts', [
     'academic_year',
     'campus',
     'program_type',
@@ -134,7 +134,7 @@ async function calculateFinalWithdrawalSettlement(studentId) {
   let selectedAcademicYear = null;
 
   const hasSemesterTable = (
-    await pool.query(`SELECT to_regclass('public.semester_amounts') AS table_name`)
+    await pool.query(`SELECT to_regclass('public.hu_semester_amounts') AS table_name`)
   ).rows[0]?.table_name;
 
   if (hasSemesterTable && semesterCols.has('tuition_cost_per_year') && semesterCols.has('boarding_cost_per_year')) {
@@ -144,7 +144,7 @@ async function calculateFinalWithdrawalSettlement(studentId) {
          tuition_cost_per_year,
          boarding_cost_per_year,
          ${semesterCols.has('food_cost_per_month') ? 'food_cost_per_month' : '0::numeric AS food_cost_per_month'}
-       FROM public.semester_amounts
+       FROM public.hu_semester_amounts
        WHERE LOWER(COALESCE(campus, 'main campus')) = LOWER($1)
        ORDER BY ${semesterCols.has('effective_from') ? 'effective_from DESC,' : ''} id DESC
        LIMIT 1`,
@@ -1448,13 +1448,13 @@ router.get('/students/:id/financial-statement', async (req, res) => {
     const tuitionSharePercent = Number(student.tuition_share_percent || 15);
 
     const hasSemesterTable = (
-      await pool.query(`SELECT to_regclass('public.semester_amounts') AS t`)
+      await pool.query(`SELECT to_regclass('public.hu_semester_amounts') AS t`)
     ).rows[0]?.t;
 
     if (hasSemesterTable) {
       const semRes = await pool.query(
         `SELECT tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month, academic_year
-         FROM public.semester_amounts
+         FROM public.hu_semester_amounts
          WHERE LOWER(COALESCE(campus,'main campus')) = LOWER($1)
          ORDER BY effective_from DESC NULLS LAST, id DESC LIMIT 1`,
         [student.campus || 'Main Campus']

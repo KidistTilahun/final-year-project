@@ -328,7 +328,7 @@ router.get(['/semester-costs', '/semester-costs.csv'], async (req, res) => {
         health_insurance_fee,
         other_fees,
         effective_from
-      FROM public.semester_amounts
+      FROM public.hu_semester_amounts
       WHERE ${whereClauses.join(' AND ')}
       ORDER BY academic_year DESC, campus, program_type
     `;
