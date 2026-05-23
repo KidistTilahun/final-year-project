@@ -350,16 +350,35 @@ async function ensureContractsTable(client) {
     $$;
   `);
 
-  await client.query(
-    'DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students'
-  );
-
-  await client.query(`
-    CREATE TRIGGER trg_create_contract_for_new_student
-    AFTER INSERT ON public.students
-    FOR EACH ROW
-    EXECUTE FUNCTION public.create_contract_for_new_student();
+  // Check if 'students' is a view or table before creating trigger
+  const result = await client.query(`
+    SELECT table_type 
+    FROM information_schema.tables 
+    WHERE table_schema = 'public' 
+      AND table_name = 'students'
   `);
+  
+  const isView = result.rows.length > 0 && result.rows[0].table_type === 'VIEW';
+  
+  if (isView) {
+    // If students is a view, we cannot create a trigger on it
+    // We'll drop the trigger if it somehow exists and skip creating it
+    await client.query(
+      'DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students'
+    );
+  } else {
+    // If students is a table, we can create the trigger as before
+    await client.query(
+      'DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students'
+    );
+
+    await client.query(`
+      CREATE TRIGGER trg_create_contract_for_new_student
+      AFTER INSERT ON public.students
+      FOR EACH ROW
+      EXECUTE FUNCTION public.create_contract_for_new_student();
+    `);
+  }
 }
 
 function requireAdminOnly(req, res) {
@@ -1242,6 +1261,65 @@ router.post('/students', async (req, res) => {
        RETURNING *`,
       insertValues
     );
+
+    // Check if students is a view - if so, manually create the contract
+    const tableInfo = await client.query(`
+      SELECT table_type 
+      FROM information_schema.tables 
+      WHERE table_schema = 'public' 
+        AND table_name = 'students'
+    `);
+    
+    const isView = tableInfo.rows.length > 0 && tableInfo.rows[0].table_type === 'VIEW';
+    
+    if (isView) {
+      // Since we can't use triggers on a view, create the contract manually
+      const currentYear = new Date().getFullYear();
+      const academicYearText = `${currentYear}/${currentYear + 1}`;
+      
+      // Determine if academic year should be integer or string based on the contracts table schema
+      const academicYearTypeResult = await client.query(
+        `SELECT data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'contracts'
+           AND column_name = 'academic_year'
+         LIMIT 1`
+      );
+      
+      const academicYearType = academicYearTypeResult.rows[0]?.data_type;
+      const academicYearValue = academicYearType && ['integer', 'smallint', 'bigint'].includes(academicYearType) 
+        ? currentYear 
+        : academicYearText;
+        
+      await client.query(
+        `INSERT INTO public.contracts (
+          student_id,
+          university_name,
+          program,
+          academic_year,
+          tuition_share_percent,
+          boarding_full_cost,
+          signed_at,
+          is_active,
+          created_at,
+          updated_at
+        ) VALUES (
+          $1,
+          'Hawassa University',
+          $2,
+          $3,
+          15.00,
+          TRUE,
+          NOW(),
+          TRUE,
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT (student_id) DO NOTHING`,
+        [studentResult.rows[0].student_id, department, academicYearValue]
+      );
+    }
 
     await client.query('COMMIT');
     await auditLog(
