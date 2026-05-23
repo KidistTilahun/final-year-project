@@ -76,7 +76,7 @@ Cancellation is only permitted from the `requested` state.
 
 1. Look up `firebase_uid` from `users` table using `user_id`
 2. If `firebase_uid` starts with `local-` (fallback UID), attempt to resolve the real UID from Firebase Auth by email and update the database
-3. Store notification in `notifications` table using `firebase_uid`
+3. Store notification in `app_notifications` table using `firebase_uid`
 4. If `fcm_token` exists, send FCM push notification via Firebase Admin SDK
 
 ### 2.2 Coding Standards

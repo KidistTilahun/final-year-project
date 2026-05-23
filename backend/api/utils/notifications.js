@@ -4,6 +4,10 @@ const pool = require('../config/db');
 let notificationsTableReady = false;
 let usersFcmColumnReady = false;
 
+// Supabase ships a built-in VIEW called "notifications" for its realtime system.
+// We use a different name to avoid the collision.
+const NOTIFICATIONS_TABLE = 'app_notifications';
+
 async function ensureUsersFcmTokenColumn() {
   if (usersFcmColumnReady) return;
 
@@ -18,8 +22,9 @@ async function ensureUsersFcmTokenColumn() {
 async function ensureNotificationsTable() {
   if (notificationsTableReady) return;
 
+  // Create the table (safe if already exists)
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS public.notifications (
+    CREATE TABLE IF NOT EXISTS public.${NOTIFICATIONS_TABLE} (
       notification_id BIGSERIAL PRIMARY KEY,
       firebase_uid VARCHAR(255) NOT NULL,
       title TEXT NOT NULL,
@@ -28,11 +33,25 @@ async function ensureNotificationsTable() {
       is_read BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_notifications_firebase_uid
-      ON public.notifications (firebase_uid, is_read, created_at DESC);
+    )
   `);
+
+  // Only create the index if the relation is a real table (not a view).
+  // pg_class.relkind = 'r' means ordinary table.
+  const relCheck = await pool.query(
+    `SELECT relkind FROM pg_class
+     JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+     WHERE pg_namespace.nspname = 'public'
+       AND pg_class.relname = $1`,
+    [NOTIFICATIONS_TABLE]
+  );
+
+  if (relCheck.rows.length > 0 && relCheck.rows[0].relkind === 'r') {
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_${NOTIFICATIONS_TABLE}_firebase_uid
+        ON public.${NOTIFICATIONS_TABLE} (firebase_uid, is_read, created_at DESC)
+    `);
+  }
 
   notificationsTableReady = true;
 }
@@ -96,7 +115,7 @@ async function sendRoleNotification(roles, title, body, data = {}) {
 
 async function storeNotification(firebaseUid, title, body, data = {}) {
   await pool.query(
-    `INSERT INTO public.notifications (firebase_uid, title, body, data)
+    `INSERT INTO public.${NOTIFICATIONS_TABLE} (firebase_uid, title, body, data)
      VALUES ($1, $2, $3, $4::jsonb)`,
     [firebaseUid, title, body, JSON.stringify(data)]
   );
@@ -138,6 +157,7 @@ async function getRecipientFromDatabase(userId) {
 }
 
 module.exports = {
+  NOTIFICATIONS_TABLE,
   ensureUsersFcmTokenColumn,
   ensureNotificationsTable,
   sendPaymentNotification,

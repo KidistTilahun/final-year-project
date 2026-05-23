@@ -5,31 +5,63 @@ const { CACHE_KEYS, cacheGet, cacheSet, cacheDel } = require('../utils/cache');
 
 const router = express.Router();
 
+// schemaCache stores column names only; we need data_type for academic_year,
+// so we do one query per process lifetime with a module-level promise.
+let _semesterAmountsSchemaPromise = null;
+
 async function getSemesterAmountsSchema() {
-  const result = await pool.query(
-    `SELECT column_name
-     FROM information_schema.columns
-     WHERE table_schema = 'public'
-       AND table_name = 'semester_amounts'`
-  );
+  if (!_semesterAmountsSchemaPromise) {
+    _semesterAmountsSchemaPromise = pool
+      .query(
+        `SELECT column_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'semester_amounts'`
+      )
+      .then((result) => {
+        const columns = new Set(result.rows.map((row) => row.column_name));
+        const academicYearRow = result.rows.find((r) => r.column_name === 'academic_year');
+        const academicYearIsInt = academicYearRow
+          ? ['integer', 'smallint', 'bigint'].includes(academicYearRow.data_type)
+          : false;
 
-  const columns = new Set(result.rows.map((row) => row.column_name));
+        return {
+          columns,
+          academicYearIsInt,
+          idColumn: columns.has('id') ? 'id' : columns.has('amount_id') ? 'amount_id' : null,
+          programTypeColumn: columns.has('program_type')
+            ? 'program_type'
+            : columns.has('program')
+            ? 'program'
+            : null,
+          hasEffectiveFrom: columns.has('effective_from'),
+          hasCreatedAt: columns.has('created_at'),
+          hasUpdatedAt: columns.has('updated_at'),
+          hasHealthInsuranceFee: columns.has('health_insurance_fee'),
+          hasOtherFees: columns.has('other_fees'),
+          hasDeletedAt: columns.has('deleted_at'),
+        };
+      })
+      .catch((err) => {
+        _semesterAmountsSchemaPromise = null; // retry on next call
+        throw err;
+      });
+  }
+  return _semesterAmountsSchemaPromise;
+}
 
-  return {
-    columns,
-    idColumn: columns.has('id') ? 'id' : columns.has('amount_id') ? 'amount_id' : null,
-    programTypeColumn: columns.has('program_type')
-      ? 'program_type'
-      : columns.has('program')
-      ? 'program'
-      : null,
-    hasEffectiveFrom: columns.has('effective_from'),
-    hasCreatedAt: columns.has('created_at'),
-    hasUpdatedAt: columns.has('updated_at'),
-    hasHealthInsuranceFee: columns.has('health_insurance_fee'),
-    hasOtherFees: columns.has('other_fees'),
-    hasDeletedAt: columns.has('deleted_at'),
-  };
+/**
+ * Convert "2026/2027" → 2026 when the DB column is INTEGER,
+ * otherwise return the string as-is.
+ */
+function normalizeAcademicYear(value, isInt) {
+  const str = String(value || '').trim();
+  if (!isInt) return str;
+  const year = parseInt(str.split('/')[0], 10);
+  if (Number.isNaN(year)) {
+    throw new Error(`Invalid academic_year value: "${value}". Expected a year like "2026" or "2026/2027".`);
+  }
+  return year;
 }
 
 router.use(authenticateRequest);
@@ -125,6 +157,14 @@ router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
       });
     }
 
+    // Normalize academic_year to match the DB column type
+    let normalizedAcademicYear;
+    try {
+      normalizedAcademicYear = normalizeAcademicYear(academic_year, schema.academicYearIsInt);
+    } catch (e) {
+      return res.status(400).json({ error: e.message });
+    }
+
     const insertColumns = [
       'academic_year',
       'campus',
@@ -135,7 +175,7 @@ router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
     ];
 
     const insertValues = [
-      String(academic_year).trim(),
+      normalizedAcademicYear,
       String(campus).trim(),
       String(program_type).trim(),
       tuitionCost,
@@ -270,6 +310,14 @@ router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
       });
     }
 
+    // Normalize academic_year to match the DB column type
+    let normalizedAcademicYear;
+    try {
+      normalizedAcademicYear = normalizeAcademicYear(academic_year, schema.academicYearIsInt);
+    } catch (e) {
+      return res.status(400).json({ error: e.message });
+    }
+
     const setClauses = [
       'academic_year = $1',
       'campus = $2',
@@ -280,7 +328,7 @@ router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
     ];
 
     const values = [
-      String(academic_year).trim(),
+      normalizedAcademicYear,
       String(campus).trim(),
       String(program_type).trim(),
       tuitionCost,

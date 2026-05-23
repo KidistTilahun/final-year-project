@@ -238,7 +238,7 @@ exports.recordPayment = async (req, res) => {
       `SELECT debt_id
        FROM public.debt_records
        WHERE student_id = $1
-       ORDER BY ${hasAcademicYear ? 'academic_year DESC NULLS LAST,' : ''} debt_id DESC
+       ORDER BY ${hasAcademicYear ? "SPLIT_PART(academic_year::text, '/', 1) DESC NULLS LAST," : ''} debt_id DESC
        LIMIT 1
        FOR UPDATE`,
       [resolvedStudent.studentId]

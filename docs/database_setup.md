@@ -114,5 +114,5 @@ The complete schema is in `backend/database/complete_schema.sql`. It creates:
 | `contracts` | Student cost-sharing contracts |
 | `cost_shares` | Cost config by program and year |
 | `semester_amounts` | Per-semester amounts by campus |
-| `notifications` | In-app push notifications |
+| `app_notifications` | In-app push notifications (renamed from `notifications` to avoid collision with Supabase's built-in realtime view) |
 | `fayda_config` | National ID integration config |

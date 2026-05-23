@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../config/db');
 const {
   ensureNotificationsTable,
+  NOTIFICATIONS_TABLE,
 } = require('../utils/notifications');
 const { authenticateRequest } = require('../middleware/auth');
 
@@ -39,7 +40,7 @@ router.get('/unread-count', async (req, res) => {
 
     await ensureNotificationsTable();
     const count = await pool.query(
-      'SELECT COUNT(*) FROM notifications WHERE firebase_uid = $1 AND is_read = false',
+      `SELECT COUNT(*) FROM public.${NOTIFICATIONS_TABLE} WHERE firebase_uid = $1 AND is_read = false`,
       [firebaseUid]
     );
     res.json({ count: parseInt(count.rows[0].count, 10) });
@@ -60,7 +61,7 @@ router.get('/', async (req, res) => {
 
     const result = await pool.query(
       `SELECT notification_id, firebase_uid, title, body, data, is_read, created_at, updated_at
-       FROM public.notifications
+       FROM public.${NOTIFICATIONS_TABLE}
        WHERE firebase_uid = $1
        ORDER BY created_at DESC`,
       [firebaseUid]
@@ -78,11 +79,6 @@ router.get('/', async (req, res) => {
       message: error.message,
       code: error.code,
       detail: error.detail,
-      hint: error.hint,
-      table: error.table,
-      column: error.column,
-      constraint: error.constraint,
-      stack: error.stack,
     });
     res.status(500).json({ error: 'Failed to fetch notifications' });
   }
@@ -98,7 +94,7 @@ router.patch('/read-all', async (req, res) => {
     await ensureNotificationsTable();
 
     await pool.query(
-      `UPDATE public.notifications
+      `UPDATE public.${NOTIFICATIONS_TABLE}
        SET is_read = TRUE, updated_at = NOW()
        WHERE firebase_uid = $1 AND is_read = FALSE`,
       [firebaseUid]
@@ -123,7 +119,7 @@ router.patch('/:notificationId/read', async (req, res) => {
     await ensureNotificationsTable();
 
     const result = await pool.query(
-      `UPDATE public.notifications
+      `UPDATE public.${NOTIFICATIONS_TABLE}
        SET is_read = TRUE, updated_at = NOW()
        WHERE notification_id = $1 AND firebase_uid = $2
        RETURNING notification_id`,
@@ -153,8 +149,7 @@ router.delete('/:notificationId', async (req, res) => {
     await ensureNotificationsTable();
 
     const result = await pool.query(
-      `UPDATE public.notifications
-       SET deleted_at = NOW(), updated_at = NOW()
+      `DELETE FROM public.${NOTIFICATIONS_TABLE}
        WHERE notification_id = $1 AND firebase_uid = $2
        RETURNING notification_id`,
       [notificationId, firebaseUid]
@@ -164,7 +159,7 @@ router.delete('/:notificationId', async (req, res) => {
       return res.status(404).json({ error: 'Notification not found' });
     }
 
-    res.json({ success: true, message: 'Notification soft-deleted' });
+    res.json({ success: true, message: 'Notification deleted' });
   } catch (error) {
     console.error('Delete notification error:', error);
     res.status(500).json({ error: 'Failed to delete notification' });
@@ -181,11 +176,11 @@ router.delete('/', async (req, res) => {
     await ensureNotificationsTable();
 
     await pool.query(
-      'UPDATE public.notifications SET deleted_at = NOW(), updated_at = NOW() WHERE firebase_uid = $1 AND deleted_at IS NULL',
+      `DELETE FROM public.${NOTIFICATIONS_TABLE} WHERE firebase_uid = $1`,
       [firebaseUid]
     );
 
-    res.json({ success: true, message: 'Notifications cleared (soft-delete)' });
+    res.json({ success: true, message: 'Notifications cleared' });
   } catch (error) {
     console.error('Clear notifications error:', error);
     res.status(500).json({ error: 'Failed to clear notifications' });
