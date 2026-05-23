@@ -1300,7 +1300,11 @@ router.post('/students', async (req, res) => {
       constraint: error.constraint,
       stack: error.stack,
     });
-    res.status(500).json({ error: 'Failed to create student and contract' });
+    res.status(500).json({ 
+      error: 'Failed to create student and contract',
+      details: error.message,
+      code: error.code
+    });
   } finally {
     if (client) {
       client.release();

@@ -105,7 +105,11 @@ router.get('/', async (req, res) => {
       constraint: error.constraint,
       stack: error.stack,
     });
-    res.status(500).json({ error: 'Failed to fetch notifications' });
+    res.status(500).json({ 
+      error: 'Failed to fetch notifications',
+      details: error.message,
+      code: error.code
+    });
   }
 });
 
