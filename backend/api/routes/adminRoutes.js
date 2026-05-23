@@ -1084,26 +1084,47 @@ router.post('/students', async (req, res) => {
         campusId = campusResult.rows[0].campus_id;
       }
 
-      // Get enrollment status
+      // Get or create enrollment status
       const statusResult = await client.query(
         `SELECT status_id FROM public.enrollment_statuses WHERE status_name = $1`,
         [enrollment_status]
       );
       let enrollmentStatusId = statusResult.rows[0]?.status_id || null;
+      if (!enrollmentStatusId) {
+        const newStatus = await client.query(
+          `INSERT INTO public.enrollment_statuses (status_name, status_description) VALUES ($1, $2) RETURNING status_id`,
+          [enrollment_status, 'Auto-created during student creation']
+        );
+        enrollmentStatusId = newStatus.rows[0].status_id;
+      }
 
-      // Get payment model
+      // Get or create payment model
       const paymentModelResult = await client.query(
         `SELECT model_id FROM public.payment_models WHERE model_name = $1`,
         [normalizedPaymentModel]
       );
       let paymentModelId = paymentModelResult.rows[0]?.model_id || null;
+      if (!paymentModelId) {
+        const newModel = await client.query(
+          `INSERT INTO public.payment_models (model_name, model_description) VALUES ($1, $2) RETURNING model_id`,
+          [normalizedPaymentModel, 'Auto-created during student creation']
+        );
+        paymentModelId = newModel.rows[0].model_id;
+      }
 
-      // Get living arrangement
+      // Get or create living arrangement
       const livingArrResult = await client.query(
         `SELECT arrangement_id FROM public.living_arrangements WHERE arrangement_name = $1`,
         [living_arrangement]
       );
       let livingArrangementId = livingArrResult.rows[0]?.arrangement_id || null;
+      if (!livingArrangementId) {
+        const newArrangement = await client.query(
+          `INSERT INTO public.living_arrangements (arrangement_name, arrangement_description) VALUES ($1, $2) RETURNING arrangement_id`,
+          [living_arrangement, 'Auto-created during student creation']
+        );
+        livingArrangementId = newArrangement.rows[0].arrangement_id;
+      }
 
       // Insert into students table
       studentResult = await client.query(
