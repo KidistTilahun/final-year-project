@@ -350,28 +350,19 @@ async function ensureContractsTable(client) {
     $$;
   `);
 
-  // Check if 'students' is a view or table before creating trigger
-  const result = await client.query(`
-    SELECT table_type 
-    FROM information_schema.tables 
-    WHERE table_schema = 'public' 
-      AND table_name = 'students'
+  // Check if 'students' is a view — triggers cannot be created on views.
+  // Use pg_class for a reliable check (information_schema.tables may not list views consistently).
+  const relKindResult = await client.query(`
+    SELECT relkind FROM pg_class
+    JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+    WHERE pg_namespace.nspname = 'public' AND pg_class.relname = 'students'
   `);
-  
-  const isView = result.rows.length > 0 && result.rows[0].table_type === 'VIEW';
-  
-  if (isView) {
-    // If students is a view, we cannot create a trigger on it
-    // We'll drop the trigger if it somehow exists and skip creating it
-    await client.query(
-      'DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students'
-    );
-  } else {
-    // If students is a table, we can create the trigger as before
-    await client.query(
-      'DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students'
-    );
+  const studentsIsView = relKindResult.rows[0]?.relkind === 'v';
 
+  if (!studentsIsView) {
+    await client.query(
+      'DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students'
+    );
     await client.query(`
       CREATE TRIGGER trg_create_contract_for_new_student
       AFTER INSERT ON public.students
@@ -379,6 +370,8 @@ async function ensureContractsTable(client) {
       EXECUTE FUNCTION public.create_contract_for_new_student();
     `);
   }
+  // When students is a view the trigger is skipped here;
+  // the caller (POST /students) always inserts the contract manually.
 }
 
 function requireAdminOnly(req, res) {
