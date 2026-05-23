@@ -43,12 +43,21 @@ router.get('/students', async (req, res) => {
       return res.status(400).json({ error: 'students schema is missing required columns' });
     }
 
-    const department = req.user?.role === 'admin'
-      ? String(req.query.department || '').trim()
-      : String(req.user?.department || '').trim();
+    // Allow admins to query by department parameter
+    // For department heads, use their configured department or allow override
+    let department;
+    if (req.user?.role === 'admin') {
+      department = String(req.query.department || '').trim();
+    } else {
+      department = String(req.query.department || req.user?.department || '').trim();
+    }
 
     if (!department) {
-      return res.status(400).json({ error: 'No department is configured for this user' });
+      return res.status(400).json({ 
+        error: 'No department specified. Please provide a department query parameter or ensure your user account has a department configured.',
+        userDepartment: req.user?.department,
+        userRole: req.user?.role
+      });
     }
 
     const fullNameExpr = studentColumns.has('full_name') ? 's.full_name' : "''::text";
