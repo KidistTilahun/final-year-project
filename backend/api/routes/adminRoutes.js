@@ -1255,22 +1255,24 @@ router.post('/students', async (req, res) => {
     }
 
     const insertPlaceholders = insertValues.map((_, index) => `$${index + 1}`).join(', ');
+    // Supabase wraps tables as views backed by _*_data tables.
+    // Detect relkind so we insert into the raw table when students is a view.
+    const studentsRelKind = (
+      await client.query(
+        `SELECT relkind FROM pg_class
+         JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+         WHERE pg_namespace.nspname = 'public' AND pg_class.relname = 'students'`
+      )
+    ).rows[0]?.relkind;
+    const isView = studentsRelKind === 'v';
+    const studentsInsertTarget = isView ? '_students_data' : 'students';
+
     const studentResult = await client.query(
-      `INSERT INTO public.students (${insertColumns.join(', ')})
+      `INSERT INTO public.${studentsInsertTarget} (${insertColumns.join(', ')})
        VALUES (${insertPlaceholders})
        RETURNING *`,
       insertValues
     );
-
-    // Check if students is a view - if so, manually create the contract
-    const tableInfo = await client.query(`
-      SELECT table_type 
-      FROM information_schema.tables 
-      WHERE table_schema = 'public' 
-        AND table_name = 'students'
-    `);
-    
-    const isView = tableInfo.rows.length > 0 && tableInfo.rows[0].table_type === 'VIEW';
     
     if (isView) {
       // Since we can't use triggers on a view, create the contract manually
