@@ -73,26 +73,63 @@ const corsOptions = {
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Confirm-Action', 'X-Requested-With'],
 };
 
-// Security headers (HSTS, CSP, etc.)
+// Security headers (HSTS, CSP, etc.) - Enhanced for PDPA compliance
 app.use(
   helmet({
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", "'unsafe-inline'"],
+        scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
         styleSrc: ["'self'", "'unsafe-inline'"],
-        imgSrc: ["'self'", "data:", "https://firebasestorage.googleapis.com"],
-        connectSrc: ["'self'", "https://api.chapa.co", "https://identitytoolkit.googleapis.com"],
+        imgSrc: ["'self'", "data:", "https://firebasestorage.googleapis.com", "https://*.googleusercontent.com"],
+        connectSrc: ["'self'", "https://api.chapa.co", "https://identitytoolkit.googleapis.com", "https://fcm.googleapis.com"],
+        fontSrc: ["'self'", "data:"],
+        objectSrc: ["'none'"],
+        mediaSrc: ["'self'"],
+        frameSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        frameAncestors: ["'none'"],
+        blockAllMixedContent: [],
+        upgradeInsecureRequests: [],
       },
     },
     hsts: {
-      maxAge: 31536000,
+      maxAge: 31536000, // 1 year
       includeSubDomains: true,
       preload: true,
     },
     crossOriginResourcePolicy: { policy: 'cross-origin' },
+    crossOriginEmbedderPolicy: { policy: 'require-corp' },
+    crossOriginOpenerPolicy: { policy: 'same-origin' },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    permittedCrossDomainPolicies: { policy: 'none' },
+    noSniff: true,
+    xssFilter: true,
+    originAgentCluster: true,
+    strictTransportSecurity: {
+      maxAge: 31536000,
+      includeSubDomains: true,
+      preload: true,
+    },
+    ieNoOpen: true,
+    dnsPrefetchControl: { allow: false },
+    frameguard: { action: 'deny' },
   })
 );
+
+// HTTPS enforcement middleware
+app.use((req, res, next) => {
+  // Only enforce HTTPS in production
+  if (process.env.NODE_ENV === 'production' && !req.secure) {
+    // Check if behind a proxy (Render, Heroku, etc.)
+    const proto = req.headers['x-forwarded-proto'];
+    if (proto !== 'https') {
+      return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+    }
+  }
+  next();
+});
 
 // Health checks before strict CORS (load balancers/probes often omit Origin)
 app.get('/api/health', (req, res) => {
