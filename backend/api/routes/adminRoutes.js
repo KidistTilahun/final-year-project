@@ -72,7 +72,7 @@ router.put('/users/:id', authenticateRequest, requireRoles(['admin']), async (re
   }
 });
 
-// DELETE /api/admin/users/:id — disable admin user
+// DELETE /api/admin/users/:id — soft delete admin user
 router.delete('/users/:id', authenticateRequest, requireRoles(['admin']), async (req, res) => {
   try {
     const { id } = req.params;
@@ -82,49 +82,21 @@ router.delete('/users/:id', authenticateRequest, requireRoles(['admin']), async 
 
     const user = userRes.rows[0];
 
-    // Disable user instead of soft delete
-    await pool.query('UPDATE public.users SET is_disabled = TRUE WHERE user_id = $1', [id]);
+    // Soft delete by updating deleted_at
+    await pool.query('UPDATE public.users SET deleted_at = NOW() WHERE user_id = $1', [id]);
 
     await auditLog(
       req,
-      'admin.user.disable',
+      'admin.user.soft_delete',
       { type: 'user', id },
       user,
-      { ...user, is_disabled: true }
+      { ...user, deleted_at: new Date().toISOString() }
     );
 
-    res.json({ success: true, message: 'Admin user disabled' });
+    res.json({ success: true, message: 'Admin user soft-deleted' });
   } catch (error) {
-    console.error('Failed to disable admin user:', error);
-    res.status(500).json({ error: 'Failed to disable admin user' });
-  }
-});
-
-// POST /api/admin/users/:id/restore — restore disabled admin user
-router.post('/users/:id/restore', authenticateRequest, requireRoles(['admin']), async (req, res) => {
-  try {
-    const { id } = req.params;
-    // Get user details for auditing
-    const userRes = await pool.query('SELECT * FROM public.users WHERE user_id = $1', [id]);
-    if (userRes.rows.length === 0) return res.status(404).json({ error: 'User not found' });
-
-    const user = userRes.rows[0];
-
-    // Restore disabled user
-    await pool.query('UPDATE public.users SET is_disabled = FALSE WHERE user_id = $1', [id]);
-
-    await auditLog(
-      req,
-      'admin.user.restore',
-      { type: 'user', id },
-      user,
-      { ...user, is_disabled: false }
-    );
-
-    res.json({ success: true, message: 'Admin user restored' });
-  } catch (error) {
-    console.error('Failed to restore admin user:', error);
-    res.status(500).json({ error: 'Failed to restore admin user' });
+    console.error('Failed to delete admin user:', error);
+    res.status(500).json({ error: 'Failed to delete admin user' });
   }
 });
 
@@ -442,100 +414,66 @@ router.post('/users', authenticateRequest, requireRoles(['admin']), async (req, 
 router.get('/students', async (req, res) => {
   console.log('✅ Admin students route hit');
   try {
-    // Check if normalized schema is in use
-    const hasNormalizedSchema = (
-      await pool.query(`SELECT to_regclass('public.departments') AS table_name`)
-    ).rows[0].table_name;
+    const columnsResult = await pool.query(
+      `SELECT column_name
+       FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'students'
+         AND column_name = ANY($1::text[])`,
+      [[
+        'full_name',
+        'email',
+        'enrollment_year',
+        'batch_year',
+        'campus',
+        'updated_at',
+      ]]
+    );
 
-    let result;
-    if (hasNormalizedSchema) {
-      // Use normalized schema with joins
-      result = await pool.query(`
-        SELECT
-          s.student_id,
-          s.user_id,
-          s.student_number,
-          u.full_name,
-          u.email,
-          d.department_name AS department,
-          s.enrollment_year,
-          c.campus_name AS campus,
-          la.arrangement_name AS living_arrangement,
-          es.status_name AS enrollment_status,
-          s.created_at,
-          s.updated_at
-        FROM public.students s
-        LEFT JOIN public.users u ON s.user_id = u.user_id
-        LEFT JOIN public.departments d ON s.department_id = d.department_id
-        LEFT JOIN public.campuses c ON s.campus_id = c.campus_id
-        LEFT JOIN public.student_contact_info sci ON s.student_id = sci.student_id
-        LEFT JOIN public.living_arrangements la ON sci.living_arrangement_id = la.arrangement_id
-        LEFT JOIN public.enrollment_statuses es ON s.enrollment_status_id = es.status_id
-        ORDER BY s.student_number
-      `);
-    } else {
-      // Use old schema
-      const columnsResult = await pool.query(
-        `SELECT column_name
-         FROM information_schema.columns
-         WHERE table_schema = 'public'
-           AND table_name = 'students'
-           AND column_name = ANY($1::text[])`,
-        [[
-          'full_name',
-          'email',
-          'enrollment_year',
-          'batch_year',
-          'campus',
-          'updated_at',
-        ]]
-      );
+    const availableColumns = new Set(
+      columnsResult.rows.map((row) => row.column_name)
+    );
 
-      const availableColumns = new Set(
-        columnsResult.rows.map((row) => row.column_name)
-      );
+    const hasStudentFullName = availableColumns.has('full_name');
+    const hasStudentEmail = availableColumns.has('email');
+    const hasEnrollmentYear = availableColumns.has('enrollment_year');
+    const hasBatchYear = availableColumns.has('batch_year');
+    const hasCampus = availableColumns.has('campus');
+    const hasUpdatedAt = availableColumns.has('updated_at');
 
-      const hasStudentFullName = availableColumns.has('full_name');
-      const hasStudentEmail = availableColumns.has('email');
-      const hasEnrollmentYear = availableColumns.has('enrollment_year');
-      const hasBatchYear = availableColumns.has('batch_year');
-      const hasCampus = availableColumns.has('campus');
-      const hasUpdatedAt = availableColumns.has('updated_at');
+    const fullNameExpr = hasStudentFullName
+      ? 's.full_name'
+      : 'u.full_name';
+    const emailExpr = hasStudentEmail ? 's.email' : 'u.email';
+    const yearExpr = hasEnrollmentYear
+      ? 's.enrollment_year'
+      : hasBatchYear
+      ? 's.batch_year'
+      : 'NULL::integer';
+    const campusExpr = hasCampus ? 's.campus' : "'Main Campus'::text";
+    const updatedAtExpr = hasUpdatedAt
+      ? 's.updated_at'
+      : 'NULL::timestamp';
+    const needsUsersJoin = !hasStudentFullName || !hasStudentEmail;
 
-      const fullNameExpr = hasStudentFullName
-        ? 's.full_name'
-        : 'u.full_name';
-      const emailExpr = hasStudentEmail ? 's.email' : 'u.email';
-      const yearExpr = hasEnrollmentYear
-        ? 's.enrollment_year'
-        : hasBatchYear
-        ? 's.batch_year'
-        : 'NULL::integer';
-      const campusExpr = hasCampus ? 's.campus' : "'Main Campus'::text";
-      const updatedAtExpr = hasUpdatedAt
-        ? 's.updated_at'
-        : 'NULL::timestamp';
-      const needsUsersJoin = !hasStudentFullName || !hasStudentEmail;
-
-      result = await pool.query(`
-        SELECT
-          s.student_id,
-          s.user_id,
-          s.student_number,
-          ${fullNameExpr} AS full_name,
-          ${emailExpr} AS email,
-          s.department,
-          ${yearExpr} AS enrollment_year,
-          ${campusExpr} AS campus,
-          s.living_arrangement,
-          s.enrollment_status,
-          s.created_at,
-          ${updatedAtExpr} AS updated_at
-        FROM public.students s
-        ${needsUsersJoin ? 'LEFT JOIN public.users u ON s.user_id = u.user_id' : ''}
-        ORDER BY s.student_number
-      `);
-    }
+    const result = await pool.query(`
+      SELECT
+        s.student_id,
+        s.user_id,
+        s.student_number,
+        ${fullNameExpr} AS full_name,
+        ${emailExpr} AS email,
+        s.department,
+        ${yearExpr} AS enrollment_year,
+        ${campusExpr} AS campus,
+        s.living_arrangement,
+        s.enrollment_status,
+        s.created_at,
+        ${updatedAtExpr} AS updated_at
+      FROM public.students s
+      ${needsUsersJoin ? 'LEFT JOIN public.users u ON s.user_id = u.user_id' : ''}
+      ORDER BY s.student_number
+    `);
 
     console.log('✅ Fetched', result.rows.length, 'students');
     res.json({ success: true, students: result.rows });
@@ -1013,19 +951,14 @@ router.post('/students', async (req, res) => {
 
     await ensureContractsTable(client);
 
-    // Check if normalized schema is in use
-    const hasNormalizedSchema = (
-      await client.query(`SELECT to_regclass('public.departments') AS table_name`)
-    ).rows[0].table_name;
-
     const existing = await client.query(
-      'SELECT student_id FROM public.students WHERE student_number = $1 LIMIT 1',
-      [student_number]
+      'SELECT student_id FROM public.students WHERE student_number = $1 OR email = $2 LIMIT 1',
+      [student_number, email]
     );
 
     if (existing.rows.length > 0) {
       await client.query('ROLLBACK');
-      return res.status(409).json({ error: 'Student ID already exists' });
+      return res.status(409).json({ error: 'Student ID or email already exists' });
     }
 
     const existingUser = await client.query(
@@ -1075,198 +1008,72 @@ router.post('/students', async (req, res) => {
       };
     }
 
-    let studentResult;
-    if (hasNormalizedSchema) {
-      // Use normalized schema - insert into multiple tables
-      // Get or create department
-      const deptResult = await client.query(
-        `SELECT department_id FROM public.departments WHERE department_name = $1`,
-        [department]
-      );
-      let departmentId;
-      if (deptResult.rows.length === 0) {
-        const deptCode = department.substring(0, 3).toUpperCase();
-        const newDept = await client.query(
-          `INSERT INTO public.departments (department_name, department_code) VALUES ($1, $2) RETURNING department_id`,
-          [department, deptCode]
-        );
-        departmentId = newDept.rows[0].department_id;
-      } else {
-        departmentId = deptResult.rows[0].department_id;
+    const availableStudentColumns = await getAvailableColumns('students', [
+      'user_id',
+      'student_number',
+      'full_name',
+      'email',
+      'department',
+      'enrollment_year',
+      'campus',
+      'living_arrangement',
+      'enrollment_status',
+      'payment_model',
+      'pre_payment_amount',
+      'pre_payment_date',
+      'pre_payment_clearance',
+      'preparatory_school',
+      'created_at',
+      'updated_at',
+    ]);
+
+    const insertColumns = [];
+    const insertValues = [];
+
+    const addStudentColumn = (columnName, value) => {
+      if (availableStudentColumns.has(columnName)) {
+        insertColumns.push(columnName);
+        insertValues.push(value);
       }
+    };
 
-      // Get or create campus
-      const campusResult = await client.query(
-        `SELECT campus_id FROM public.campuses WHERE campus_name = $1`,
-        [campus]
-      );
-      let campusId;
-      if (campusResult.rows.length === 0) {
-        const campusCode = campus.substring(0, 3).toUpperCase();
-        const newCampus = await client.query(
-          `INSERT INTO public.campuses (campus_name, campus_code) VALUES ($1, $2) RETURNING campus_id`,
-          [campus, campusCode]
-        );
-        campusId = newCampus.rows[0].campus_id;
-      } else {
-        campusId = campusResult.rows[0].campus_id;
-      }
+    const normalizedCampus = normalizeCampus(campus);
 
-      // Get or create enrollment status
-      const statusResult = await client.query(
-        `SELECT status_id FROM public.enrollment_statuses WHERE status_name = $1`,
-        [enrollment_status]
-      );
-      let enrollmentStatusId = statusResult.rows[0]?.status_id || null;
-      if (!enrollmentStatusId) {
-        const newStatus = await client.query(
-          `INSERT INTO public.enrollment_statuses (status_name, status_description) VALUES ($1, $2) RETURNING status_id`,
-          [enrollment_status, 'Auto-created during student creation']
-        );
-        enrollmentStatusId = newStatus.rows[0].status_id;
-      }
+    addStudentColumn('user_id', userId);
+    addStudentColumn('student_number', student_number);
+    addStudentColumn('full_name', full_name);
+    addStudentColumn('email', email);
+    addStudentColumn('department', department);
+    addStudentColumn('enrollment_year', Number(enrollment_year));
+    addStudentColumn('campus', normalizedCampus);
+    addStudentColumn('living_arrangement', normalizeLivingArrangement(living_arrangement));
+    addStudentColumn('enrollment_status', normalizeEnrollmentStatus(enrollment_status));
+    addStudentColumn('payment_model', normalizedPaymentModel);
 
-      // Get or create payment model
-      const paymentModelResult = await client.query(
-        `SELECT model_id FROM public.payment_models WHERE model_name = $1`,
-        [normalizedPaymentModel]
-      );
-      let paymentModelId = paymentModelResult.rows[0]?.model_id || null;
-      if (!paymentModelId) {
-        const newModel = await client.query(
-          `INSERT INTO public.payment_models (model_name, model_description) VALUES ($1, $2) RETURNING model_id`,
-          [normalizedPaymentModel, 'Auto-created during student creation']
-        );
-        paymentModelId = newModel.rows[0].model_id;
-      }
-
-      // Get or create living arrangement
-      const livingArrResult = await client.query(
-        `SELECT arrangement_id FROM public.living_arrangements WHERE arrangement_name = $1`,
-        [living_arrangement]
-      );
-      let livingArrangementId = livingArrResult.rows[0]?.arrangement_id || null;
-      if (!livingArrangementId) {
-        const newArrangement = await client.query(
-          `INSERT INTO public.living_arrangements (arrangement_name, arrangement_description) VALUES ($1, $2) RETURNING arrangement_id`,
-          [living_arrangement, 'Auto-created during student creation']
-        );
-        livingArrangementId = newArrangement.rows[0].arrangement_id;
-      }
-
-      // Insert into students table
-      studentResult = await client.query(
-        `INSERT INTO public.students (user_id, student_number, department_id, campus_id, enrollment_status_id, enrollment_year, batch_year, preparatory_school, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
-         RETURNING *`,
-        [userId, student_number, departmentId, campusId, enrollmentStatusId, Number(enrollment_year), Number(enrollment_year), preparatory_school]
-      );
-
-      const studentId = studentResult.rows[0].student_id;
-
-      // Insert into student_contact_info
-      await client.query(
-        `INSERT INTO public.student_contact_info (student_id, living_arrangement_id, created_at, updated_at)
-         VALUES ($1, $2, NOW(), NOW())`,
-        [studentId, livingArrangementId]
-      );
-
-      // Insert into student_academic_info
-      await client.query(
-        `INSERT INTO public.student_academic_info (student_id, created_at, updated_at)
-         VALUES ($1, NOW(), NOW())`,
-        [studentId]
-      );
-
-      // Insert into student_clearance
-      await client.query(
-        `INSERT INTO public.student_clearance (student_id, clearance_status, created_at, updated_at)
-         VALUES ($1, 'PENDING', NOW(), NOW())`,
-        [studentId]
-      );
-
-      // Insert into student_withdrawal
-      await client.query(
-        `INSERT INTO public.student_withdrawal (student_id, created_at, updated_at)
-         VALUES ($1, NOW(), NOW())`,
-        [studentId]
-      );
-
-      // Insert into student_payment_preferences
-      await client.query(
-        `INSERT INTO public.student_payment_preferences (student_id, payment_model_id, pre_payment_amount, pre_payment_date, pre_payment_clearance, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
-        [studentId, paymentModelId, normalizedPrePaymentAmount, pre_payment_date, Boolean(pre_payment_clearance)]
-      );
-    } else {
-      // Use old schema
-      const availableStudentColumns = await getAvailableColumns('students', [
-        'user_id',
-        'student_number',
-        'full_name',
-        'email',
-        'department',
-        'enrollment_year',
-        'campus',
-        'living_arrangement',
-        'enrollment_status',
-        'payment_model',
-        'pre_payment_amount',
-        'pre_payment_date',
-        'pre_payment_clearance',
-        'preparatory_school',
-        'created_at',
-        'updated_at',
-      ]);
-
-      const insertColumns = [];
-      const insertValues = [];
-
-      const addStudentColumn = (columnName, value) => {
-        if (availableStudentColumns.has(columnName)) {
-          insertColumns.push(columnName);
-          insertValues.push(value);
-        }
-      };
-
-      const normalizedCampus = normalizeCampus(campus);
-
-      addStudentColumn('user_id', userId);
-      addStudentColumn('student_number', student_number);
-      addStudentColumn('full_name', full_name);
-      addStudentColumn('email', email);
-      addStudentColumn('department', department);
-      addStudentColumn('enrollment_year', Number(enrollment_year));
-      addStudentColumn('campus', normalizedCampus);
-      addStudentColumn('living_arrangement', normalizeLivingArrangement(living_arrangement));
-      addStudentColumn('enrollment_status', normalizeEnrollmentStatus(enrollment_status));
-      addStudentColumn('payment_model', normalizedPaymentModel);
-
-      if (normalizedPaymentModel !== 'post_graduation') {
-        addStudentColumn('pre_payment_amount', normalizedPrePaymentAmount);
-        addStudentColumn('pre_payment_date', pre_payment_date || null);
-        addStudentColumn('pre_payment_clearance', Boolean(pre_payment_clearance));
-      }
-
-      if (preparatory_school) {
-        addStudentColumn('preparatory_school', String(preparatory_school).trim());
-      }
-
-      if (availableStudentColumns.has('created_at')) {
-        addStudentColumn('created_at', new Date());
-      }
-      if (availableStudentColumns.has('updated_at')) {
-        addStudentColumn('updated_at', new Date());
-      }
-
-      const insertPlaceholders = insertValues.map((_, index) => `$${index + 1}`).join(', ');
-      studentResult = await client.query(
-        `INSERT INTO public.students (${insertColumns.join(', ')})
-         VALUES (${insertPlaceholders})
-         RETURNING *`,
-        insertValues
-      );
+    if (normalizedPaymentModel !== 'post_graduation') {
+      addStudentColumn('pre_payment_amount', normalizedPrePaymentAmount);
+      addStudentColumn('pre_payment_date', pre_payment_date || null);
+      addStudentColumn('pre_payment_clearance', Boolean(pre_payment_clearance));
     }
+
+    if (preparatory_school) {
+      addStudentColumn('preparatory_school', String(preparatory_school).trim());
+    }
+
+    if (availableStudentColumns.has('created_at')) {
+      addStudentColumn('created_at', new Date());
+    }
+    if (availableStudentColumns.has('updated_at')) {
+      addStudentColumn('updated_at', new Date());
+    }
+
+    const insertPlaceholders = insertValues.map((_, index) => `$${index + 1}`).join(', ');
+    const studentResult = await client.query(
+      `INSERT INTO public.students (${insertColumns.join(', ')})
+       VALUES (${insertPlaceholders})
+       RETURNING *`,
+      insertValues
+    );
 
     await client.query('COMMIT');
     await auditLog(
@@ -1300,11 +1107,7 @@ router.post('/students', async (req, res) => {
       constraint: error.constraint,
       stack: error.stack,
     });
-    res.status(500).json({ 
-      error: 'Failed to create student and contract',
-      details: error.message,
-      code: error.code
-    });
+    res.status(500).json({ error: 'Failed to create student and contract' });
   } finally {
     if (client) {
       client.release();
@@ -2144,37 +1947,16 @@ router.get('/analytics/debt-overview', async (req, res) => {
       return res.json(cached);
     }
 
-    // Check if payment_history has status column (old schema)
-    const paymentCols = await pool.query(
-      `SELECT column_name FROM information_schema.columns 
-       WHERE table_name = 'payment_history' AND column_name = 'status'`
-    );
-    const hasPaymentStatus = paymentCols.rows.length > 0;
-
-    let collectionsQuery;
-    if (hasPaymentStatus) {
-      collectionsQuery = `
-        SELECT COALESCE(SUM(amount), 0) AS total_collections
-        FROM public.payment_history
-        WHERE UPPER(COALESCE(status, '')) IN ('APPROVED', 'SUCCESS')
-        AND deleted_at IS NULL
-      `;
-    } else {
-      // New schema - all payments are considered successful
-      collectionsQuery = `
-        SELECT COALESCE(SUM(amount), 0) AS total_collections
-        FROM public.payment_history
-        WHERE deleted_at IS NULL
-      `;
-    }
-
-    const collectionsResult = await pool.query(collectionsQuery);
+    const collectionsResult = await pool.query(`
+      SELECT COALESCE(SUM(amount), 0) AS total_collections
+      FROM payment_history
+      WHERE UPPER(COALESCE(status, '')) IN ('APPROVED', 'SUCCESS')
+    `);
 
     const debtResult = await pool.query(`
       SELECT COALESCE(SUM(current_balance), 0) AS outstanding_debt
-      FROM public.debt_records
+      FROM debt_records
       WHERE current_balance > 0
-      AND deleted_at IS NULL
     `);
 
     const payload = {
@@ -2879,11 +2661,6 @@ router.delete('/students/:id', async (req, res) => {
     client = await pool.connect();
     await client.query('BEGIN');
 
-    // Check if normalized schema is in use
-    const hasNormalizedSchema = (
-      await client.query(`SELECT to_regclass('public.student_contact_info') AS table_name`)
-    ).rows[0].table_name;
-
     const studentResult = await client.query(
       'SELECT * FROM public.students WHERE student_id = $1',
       [id]
@@ -2897,61 +2674,8 @@ router.delete('/students/:id', async (req, res) => {
     const student = studentResult.rows[0];
     const userId = student.user_id;
 
-    if (hasNormalizedSchema) {
-      // Use normalized schema - soft delete all related tables
-      // Check if deleted_at columns exist before updating
-      const studentsCols = await client.query(
-        `SELECT column_name FROM information_schema.columns 
-         WHERE table_name = 'students' AND column_name = 'deleted_at'`
-      );
-      
-      if (studentsCols.rows.length > 0) {
-        await client.query('UPDATE public.students SET deleted_at = NOW() WHERE student_id = $1', [id]);
-      }
-
-      const contactCols = await client.query(
-        `SELECT column_name FROM information_schema.columns 
-         WHERE table_name = 'student_contact_info' AND column_name = 'deleted_at'`
-      );
-      if (contactCols.rows.length > 0) {
-        await client.query('UPDATE public.student_contact_info SET deleted_at = NOW() WHERE student_id = $1', [id]);
-      }
-
-      const academicCols = await client.query(
-        `SELECT column_name FROM information_schema.columns 
-         WHERE table_name = 'student_academic_info' AND column_name = 'deleted_at'`
-      );
-      if (academicCols.rows.length > 0) {
-        await client.query('UPDATE public.student_academic_info SET deleted_at = NOW() WHERE student_id = $1', [id]);
-      }
-
-      const clearanceCols = await client.query(
-        `SELECT column_name FROM information_schema.columns 
-         WHERE table_name = 'student_clearance' AND column_name = 'deleted_at'`
-      );
-      if (clearanceCols.rows.length > 0) {
-        await client.query('UPDATE public.student_clearance SET deleted_at = NOW() WHERE student_id = $1', [id]);
-      }
-
-      const withdrawalCols = await client.query(
-        `SELECT column_name FROM information_schema.columns 
-         WHERE table_name = 'student_withdrawal' AND column_name = 'deleted_at'`
-      );
-      if (withdrawalCols.rows.length > 0) {
-        await client.query('UPDATE public.student_withdrawal SET deleted_at = NOW() WHERE student_id = $1', [id]);
-      }
-
-      const paymentCols = await client.query(
-        `SELECT column_name FROM information_schema.columns 
-         WHERE table_name = 'student_payment_preferences' AND column_name = 'deleted_at'`
-      );
-      if (paymentCols.rows.length > 0) {
-        await client.query('UPDATE public.student_payment_preferences SET deleted_at = NOW() WHERE student_id = $1', [id]);
-      }
-    } else {
-      // Use old schema - soft delete student only
-      await client.query('UPDATE public.students SET deleted_at = NOW() WHERE student_id = $1', [id]);
-    }
+    // Soft delete student
+    await client.query('UPDATE public.students SET deleted_at = NOW() WHERE student_id = $1', [id]);
 
     let userDeleted = false;
 

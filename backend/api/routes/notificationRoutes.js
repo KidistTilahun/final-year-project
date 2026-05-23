@@ -9,34 +9,13 @@ const router = express.Router();
 
 router.use(authenticateRequest);
 
-async function getAuthenticatedUserId(req, res) {
-  // First try to get user_id from the authenticated user
-  let userId = req.user?.user_id;
-  
-  // If user_id is null, try to resolve it using Firebase UID
-  if (!userId && req.auth?.uid) {
-    try {
-      const userResult = await pool.query(
-        'SELECT user_id FROM public.users WHERE firebase_uid = $1 LIMIT 1',
-        [req.auth.uid]
-      );
-      if (userResult.rows.length > 0) {
-        userId = userResult.rows[0].user_id;
-        // Update req.user with the resolved user_id
-        if (req.user) {
-          req.user.user_id = userId;
-        }
-      }
-    } catch (err) {
-      console.error('Error resolving user_id from firebase_uid:', err);
-    }
-  }
-  
-  if (!userId) {
-    res.status(401).json({ error: 'Unauthorized - user not found in database' });
+function getAuthenticatedFirebaseUid(req, res) {
+  const uid = req.auth?.uid;
+  if (!uid) {
+    res.status(401).json({ error: 'Unauthorized' });
     return null;
   }
-  return userId;
+  return uid;
 }
 
 function rejectClientFirebaseUid(req, res) {
@@ -55,13 +34,13 @@ router.get('/unread-count', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = await getAuthenticatedUserId(req, res);
-    if (!userId) return;
+    const firebaseUid = getAuthenticatedFirebaseUid(req, res);
+    if (!firebaseUid) return;
 
     await ensureNotificationsTable();
     const count = await pool.query(
-      'SELECT COUNT(*) FROM public.notifications WHERE user_id = $1 AND read = false AND deleted_at IS NULL',
-      [userId]
+      'SELECT COUNT(*) FROM notifications WHERE firebase_uid = $1 AND is_read = false',
+      [firebaseUid]
     );
     res.json({ count: parseInt(count.rows[0].count, 10) });
   } catch (err) {
@@ -74,20 +53,20 @@ router.get('/', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = await getAuthenticatedUserId(req, res);
-    if (!userId) return;
+    const firebaseUid = getAuthenticatedFirebaseUid(req, res);
+    if (!firebaseUid) return;
 
     await ensureNotificationsTable();
 
     const result = await pool.query(
-      `SELECT notification_id, user_id, title, body, type, data, read, created_at
+      `SELECT notification_id, firebase_uid, title, body, data, is_read, created_at, updated_at
        FROM public.notifications
-       WHERE user_id = $1 AND deleted_at IS NULL
+       WHERE firebase_uid = $1
        ORDER BY created_at DESC`,
-      [userId]
+      [firebaseUid]
     );
 
-    const unreadCount = result.rows.filter((row) => !row.read).length;
+    const unreadCount = result.rows.filter((row) => !row.is_read).length;
 
     res.json({
       success: true,
@@ -105,11 +84,7 @@ router.get('/', async (req, res) => {
       constraint: error.constraint,
       stack: error.stack,
     });
-    res.status(500).json({ 
-      error: 'Failed to fetch notifications',
-      details: error.message,
-      code: error.code
-    });
+    res.status(500).json({ error: 'Failed to fetch notifications' });
   }
 });
 
@@ -117,16 +92,16 @@ router.patch('/read-all', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = await getAuthenticatedUserId(req, res);
-    if (!userId) return;
+    const firebaseUid = getAuthenticatedFirebaseUid(req, res);
+    if (!firebaseUid) return;
 
     await ensureNotificationsTable();
 
     await pool.query(
       `UPDATE public.notifications
-       SET read = TRUE
-       WHERE user_id = $1 AND read = FALSE AND deleted_at IS NULL`,
-      [userId]
+       SET is_read = TRUE, updated_at = NOW()
+       WHERE firebase_uid = $1 AND is_read = FALSE`,
+      [firebaseUid]
     );
 
     res.json({ success: true, message: 'All notifications marked as read' });
@@ -140,8 +115,8 @@ router.patch('/:notificationId/read', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = await getAuthenticatedUserId(req, res);
-    if (!userId) return;
+    const firebaseUid = getAuthenticatedFirebaseUid(req, res);
+    if (!firebaseUid) return;
 
     const { notificationId } = req.params;
 
@@ -149,10 +124,10 @@ router.patch('/:notificationId/read', async (req, res) => {
 
     const result = await pool.query(
       `UPDATE public.notifications
-       SET read = TRUE
-       WHERE notification_id = $1 AND user_id = $2 AND deleted_at IS NULL
+       SET is_read = TRUE, updated_at = NOW()
+       WHERE notification_id = $1 AND firebase_uid = $2
        RETURNING notification_id`,
-      [notificationId, userId]
+      [notificationId, firebaseUid]
     );
 
     if (result.rows.length === 0) {
@@ -170,8 +145,8 @@ router.delete('/:notificationId', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = await getAuthenticatedUserId(req, res);
-    if (!userId) return;
+    const firebaseUid = getAuthenticatedFirebaseUid(req, res);
+    if (!firebaseUid) return;
 
     const { notificationId } = req.params;
 
@@ -179,10 +154,10 @@ router.delete('/:notificationId', async (req, res) => {
 
     const result = await pool.query(
       `UPDATE public.notifications
-       SET deleted_at = NOW()
-       WHERE notification_id = $1 AND user_id = $2 AND deleted_at IS NULL
+       SET deleted_at = NOW(), updated_at = NOW()
+       WHERE notification_id = $1 AND firebase_uid = $2
        RETURNING notification_id`,
-      [notificationId, userId]
+      [notificationId, firebaseUid]
     );
 
     if (result.rows.length === 0) {
@@ -200,14 +175,14 @@ router.delete('/', async (req, res) => {
   try {
     if (rejectClientFirebaseUid(req, res)) return;
 
-    const userId = await getAuthenticatedUserId(req, res);
-    if (!userId) return;
+    const firebaseUid = getAuthenticatedFirebaseUid(req, res);
+    if (!firebaseUid) return;
 
     await ensureNotificationsTable();
 
     await pool.query(
-      'UPDATE public.notifications SET deleted_at = NOW() WHERE user_id = $1 AND deleted_at IS NULL',
-      [userId]
+      'UPDATE public.notifications SET deleted_at = NOW(), updated_at = NOW() WHERE firebase_uid = $1 AND deleted_at IS NULL',
+      [firebaseUid]
     );
 
     res.json({ success: true, message: 'Notifications cleared (soft-delete)' });

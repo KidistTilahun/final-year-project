@@ -1,12 +1,9 @@
 // Notify department head when a student requests withdrawal
 async function notifyDepartmentHead(studentId) {
   try {
-    // Get student's department using normalized schema
+    // Get student's department
     const studentRes = await pool.query(
-      `SELECT d.department_name AS department
-       FROM public.students s
-       JOIN public.departments d ON s.department_id = d.department_id
-       WHERE s.student_id = $1`,
+      'SELECT department FROM students WHERE student_id = $1',
       [studentId]
     );
     if (studentRes.rows.length === 0) return;
@@ -129,11 +126,6 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
   try {
     const studentId = req.user.student_id;
 
-    // Check if normalized schema is in use
-    const hasNormalizedSchema = (
-      await pool.query(`SELECT to_regclass('public.departments') AS table_name`)
-    ).rows[0].table_name;
-
     const studentCols = await getAvailableColumns('students', ['full_name', 'campus']);
     const costCols = await getAvailableColumns('cost_shares', ['campus', 'food_cost_per_month']);
     const contractCols = await getAvailableColumns('contracts', ['is_active', 'academic_year', 'tuition_share_percent']);
@@ -149,9 +141,8 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
     const hasContractTuitionSharePercent = contractCols.has('tuition_share_percent');
 
     const fullNameExpr = hasStudentFullName ? 's.full_name' : 'u.full_name';
-    const studentCampusExpr = hasStudentCampus ? 's.campus' : (hasNormalizedSchema ? 'c.campus_name' : "'Main Campus'::text");
+    const studentCampusExpr = hasStudentCampus ? 's.campus' : "'Main Campus'::text";
     const needsUsersJoin = !hasStudentFullName;
-    const needsDepartmentJoin = hasNormalizedSchema;
 
     const activeContractClause = hasContractIsActive ? 'AND c.is_active = true' : '';
 
@@ -173,22 +164,8 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
     let otherFees = 0;
 
     if (hasSemesterAmountsTable && hasContractAcademicYear && hasContractTuitionSharePercent) {
-      const semesterBaseQuery = hasNormalizedSchema
-        ? `SELECT
-           u.full_name AS full_name,
-           COALESCE(con.program, d.department_name) AS department,
-           camp.campus_name AS campus,
-           con.academic_year,
-           con.tuition_share_percent
-         FROM public.students s
-         JOIN public.departments d ON s.department_id = d.department_id
-         JOIN public.campuses camp ON s.campus_id = camp.campus_id
-         JOIN public.users u ON s.user_id = u.user_id
-         JOIN public.contracts con ON s.student_id = con.student_id
-          ${activeContractClause}
-         WHERE s.student_id = $1
-         LIMIT 1`
-        : `SELECT
+      const semesterBaseResult = await pool.query(
+        `SELECT
            ${fullNameExpr} AS full_name,
            COALESCE(c.program, s.department) AS department,
            ${studentCampusExpr} AS campus,
@@ -200,9 +177,9 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
           ${activeContractClause}
          ${needsUsersJoin ? 'LEFT JOIN public.users u ON s.user_id = u.user_id' : ''}
          WHERE s.student_id = $1
-         LIMIT 1`;
-
-      const semesterBaseResult = await pool.query(semesterBaseQuery, [studentId]);
+         LIMIT 1`,
+        [studentId]
+      );
 
       if (semesterBaseResult.rows.length > 0) {
         const base = semesterBaseResult.rows[0];
@@ -254,28 +231,8 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
     }
 
     if (!data) {
-      const costBreakdownQuery = hasNormalizedSchema
-        ? `SELECT
-           u.full_name AS full_name,
-           COALESCE(con.program, d.department_name) AS department,
-           camp.campus_name AS campus,
-           con.academic_year,
-           cs.tuition_cost_per_year,
-           cs.boarding_cost_per_year,
-           ${hasFoodCostPerMonth ? 'cs.food_cost_per_month' : '3000::numeric'} AS food_cost_per_month,
-           con.tuition_share_percent
-         FROM public.students s
-         JOIN public.departments d ON s.department_id = d.department_id
-         JOIN public.campuses camp ON s.campus_id = camp.campus_id
-         JOIN public.users u ON s.user_id = u.user_id
-         JOIN public.contracts con ON s.student_id = con.student_id
-          ${activeContractClause}
-         JOIN public.cost_shares cs
-           ON LOWER(TRIM(con.program)) = LOWER(TRIM(cs.program))
-          AND con.academic_year = cs.academic_year
-         WHERE s.student_id = $1
-         LIMIT 1`
-        : `SELECT
+      const result = await pool.query(
+        `SELECT
            ${fullNameExpr} AS full_name,
            COALESCE(c.program, s.department) AS department,
            ${studentCampusExpr} AS campus,
@@ -293,28 +250,14 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
           AND c.academic_year = cs.academic_year
          ${needsUsersJoin ? 'LEFT JOIN public.users u ON s.user_id = u.user_id' : ''}
          WHERE s.student_id = $1
-         LIMIT 1`;
-
-      const result = await pool.query(costBreakdownQuery, [studentId]);
+         LIMIT 1`,
+        [studentId]
+      );
 
       // Fallback for older/incomplete data where contracts or cost_shares are missing.
       if (result.rows.length === 0) {
-        const fallbackQuery = hasNormalizedSchema
-          ? `SELECT
-             u.full_name AS full_name,
-             d.department_name AS department,
-             camp.campus_name AS campus,
-             dr.initial_amount,
-             dr.current_balance
-           FROM public.students s
-           JOIN public.departments d ON s.department_id = d.department_id
-           JOIN public.campuses camp ON s.campus_id = camp.campus_id
-           JOIN public.users u ON s.user_id = u.user_id
-           LEFT JOIN public.debt_records dr ON dr.student_id = s.student_id
-           WHERE s.student_id = $1
-           ORDER BY dr.debt_id DESC NULLS LAST
-           LIMIT 1`
-          : `SELECT
+        const fallback = await pool.query(
+          `SELECT
              ${fullNameExpr} AS full_name,
              s.department,
              ${studentCampusExpr} AS campus,
@@ -325,9 +268,9 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
            ${needsUsersJoin ? 'LEFT JOIN public.users u ON s.user_id = u.user_id' : ''}
            WHERE s.student_id = $1
            ORDER BY dr.debt_id DESC NULLS LAST
-           LIMIT 1`;
-
-        const fallback = await pool.query(fallbackQuery, [studentId]);
+           LIMIT 1`,
+          [studentId]
+        );
 
         if (fallback.rows.length === 0) {
           return res.status(404).json({ error: 'Cost breakdown not found' });
@@ -348,7 +291,7 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
             tuitionStudentShare: 0,
             boardingCost: 0,
             foodCostMonthly: 0,
-            foodAnnual: 0,
+            foodCostAnnual: 0,
             healthInsuranceFee: 0,
             otherFees: 0,
             totalDebt: Number(fallbackTotal.toFixed(2)),
@@ -393,7 +336,7 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
         tuitionStudentShare: Number(tuitionShare.toFixed(2)),
         boardingCost: boardingCost,
         foodCostMonthly: foodCostMonthly,
-        foodAnnual: Number(foodAnnual.toFixed(2)),
+        foodCostAnnual: Number(foodAnnual.toFixed(2)),
         healthInsuranceFee: Number(healthInsuranceFee.toFixed(2)),
         otherFees: Number(otherFees.toFixed(2)),
         totalDebt: Number(totalDebt.toFixed(2)),
@@ -442,82 +385,49 @@ router.post('/withdrawal/request', authenticateToken, async (req, res) => {
   try {
     const studentId = req.user.student_id;
 
-    // Check if withdrawal table exists (normalized schema)
-    const hasWithdrawalTable = (
-      await pool.query(`SELECT to_regclass('public.student_withdrawal') AS table_name`)
-    ).rows[0].table_name;
+    const studentColumns = await getAvailableColumns('students', [
+      'withdrawal_status',
+      'withdrawal_requested_at',
+      'department_withdrawal_approved',
+      'registrar_withdrawal_processed',
+      'updated_at',
+    ]);
 
-    if (hasWithdrawalTable) {
-      // Use normalized schema
-      const existing = await pool.query(
-        `SELECT withdrawal_status FROM public.student_withdrawal WHERE student_id = $1 LIMIT 1`,
-        [studentId]
-      );
-      if (existing.rows.length === 0) {
-        return res.status(404).json({ error: 'Student not found' });
-      }
-      if (existing.rows[0].withdrawal_status === 'requested') {
-        return res.status(409).json({ error: 'Withdrawal already requested' });
-      }
-
-      await pool.query(
-        `UPDATE public.student_withdrawal
-        SET 
-          withdrawal_status = 'requested',
-          withdrawal_requested_at = NOW(),
-          department_withdrawal_approved = NULL,
-          finance_withdrawal_approved = NULL,
-          registrar_withdrawal_processed = FALSE,
-          updated_at = NOW()
-        WHERE student_id = $1`,
-        [studentId]
-      );
-    } else {
-      // Fallback to old schema
-      const studentColumns = await getAvailableColumns('students', [
-        'withdrawal_status',
-        'withdrawal_requested_at',
-        'department_withdrawal_approved',
-        'registrar_withdrawal_processed',
-        'updated_at',
-      ]);
-
-      if (!studentColumns.has('withdrawal_status') || !studentColumns.has('withdrawal_requested_at')) {
-        return res.status(400).json({
-          error: 'students.withdrawal_status or withdrawal_requested_at column is missing. Run withdrawal workflow migration first.',
-        });
-      }
-
-      const existing = await pool.query(
-        `SELECT withdrawal_status FROM public.students WHERE student_id = $1 LIMIT 1`,
-        [studentId]
-      );
-      if (existing.rows.length === 0) {
-        return res.status(404).json({ error: 'Student not found' });
-      }
-      if (existing.rows[0].withdrawal_status === 'requested') {
-        return res.status(409).json({ error: 'Withdrawal already requested' });
-      }
-
-      const setParts = [
-        "withdrawal_status = 'requested'",
-        'withdrawal_requested_at = NOW()'
-      ];
-      if (studentColumns.has('department_withdrawal_approved')) {
-        setParts.push('department_withdrawal_approved = NULL');
-      }
-      if (studentColumns.has('registrar_withdrawal_processed')) {
-        setParts.push('registrar_withdrawal_processed = FALSE');
-      }
-      if (studentColumns.has('updated_at')) {
-        setParts.push('updated_at = NOW()');
-      }
-
-      await pool.query(
-        `UPDATE public.students SET ${setParts.join(', ')} WHERE student_id = $1`,
-        [studentId]
-      );
+    if (!studentColumns.has('withdrawal_status') || !studentColumns.has('withdrawal_requested_at')) {
+      return res.status(400).json({
+        error: 'students.withdrawal_status or withdrawal_requested_at column is missing. Run withdrawal workflow migration first.',
+      });
     }
+
+    const existing = await pool.query(
+      `SELECT withdrawal_status FROM public.students WHERE student_id = $1 LIMIT 1`,
+      [studentId]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: 'Student not found' });
+    }
+    if (existing.rows[0].withdrawal_status === 'requested') {
+      return res.status(409).json({ error: 'Withdrawal already requested' });
+    }
+
+    const setParts = [
+      "withdrawal_status = 'requested'",
+      'withdrawal_requested_at = NOW()'
+    ];
+    if (studentColumns.has('department_withdrawal_approved')) {
+      setParts.push('department_withdrawal_approved = NULL');
+    }
+    if (studentColumns.has('registrar_withdrawal_processed')) {
+      setParts.push('registrar_withdrawal_processed = FALSE');
+    }
+    if (studentColumns.has('updated_at')) {
+      setParts.push('updated_at = NOW()');
+    }
+
+    await pool.query(
+      `UPDATE public.students SET ${setParts.join(', ')} WHERE student_id = $1`,
+      [studentId]
+    );
 
     // Notify department head after status update
     await notifyDepartmentHead(studentId);
@@ -537,73 +447,42 @@ router.delete('/withdrawal/request', authenticateToken, async (req, res) => {
   try {
     const studentId = req.user.student_id;
 
-    // Check if withdrawal table exists (normalized schema)
-    const hasWithdrawalTable = (
-      await pool.query(`SELECT to_regclass('public.student_withdrawal') AS table_name`)
-    ).rows[0].table_name;
+    const studentColumns = await getAvailableColumns('students', [
+      'withdrawal_status',
+      'withdrawal_requested_at',
+      'updated_at',
+    ]);
 
-    if (hasWithdrawalTable) {
-      // Use normalized schema
-      const existing = await pool.query(
-        `SELECT withdrawal_status FROM public.student_withdrawal WHERE student_id = $1 LIMIT 1`,
-        [studentId]
-      );
-      if (existing.rows.length === 0) {
-        return res.status(404).json({ error: 'Student not found' });
-      }
-
-      if (existing.rows[0].withdrawal_status !== 'requested') {
-        return res.status(400).json({ error: 'Request cannot be cancelled at this stage' });
-      }
-
-      await pool.query(
-        `UPDATE public.student_withdrawal
-        SET 
-          withdrawal_status = NULL,
-          withdrawal_requested_at = NULL,
-          updated_at = NOW()
-        WHERE student_id = $1`,
-        [studentId]
-      );
-    } else {
-      // Fallback to old schema
-      const studentColumns = await getAvailableColumns('students', [
-        'withdrawal_status',
-        'withdrawal_requested_at',
-        'updated_at',
-      ]);
-
-      if (!studentColumns.has('withdrawal_status') || !studentColumns.has('withdrawal_requested_at')) {
-        return res.status(400).json({
-          error: 'students.withdrawal_status or withdrawal_requested_at column is missing. Run withdrawal workflow migration first.',
-        });
-      }
-
-      const existing = await pool.query(
-        `SELECT withdrawal_status FROM public.students WHERE student_id = $1 LIMIT 1`,
-        [studentId]
-      );
-      if (existing.rows.length === 0) {
-        return res.status(404).json({ error: 'Student not found' });
-      }
-
-      if (existing.rows[0].withdrawal_status !== 'requested') {
-        return res.status(400).json({ error: 'Request cannot be cancelled at this stage' });
-      }
-
-      const setParts = [
-        'withdrawal_status = NULL',
-        'withdrawal_requested_at = NULL'
-      ];
-      if (studentColumns.has('updated_at')) {
-        setParts.push('updated_at = NOW()');
-      }
-
-      await pool.query(
-        `UPDATE public.students SET ${setParts.join(', ')} WHERE student_id = $1`,
-        [studentId]
-      );
+    if (!studentColumns.has('withdrawal_status') || !studentColumns.has('withdrawal_requested_at')) {
+      return res.status(400).json({
+        error: 'students.withdrawal_status or withdrawal_requested_at column is missing. Run withdrawal workflow migration first.',
+      });
     }
+
+    const existing = await pool.query(
+      `SELECT withdrawal_status FROM public.students WHERE student_id = $1 LIMIT 1`,
+      [studentId]
+    );
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: 'Student not found' });
+    }
+
+    if (existing.rows[0].withdrawal_status !== 'requested') {
+      return res.status(400).json({ error: 'Request cannot be cancelled at this stage' });
+    }
+
+    const setParts = [
+      'withdrawal_status = NULL',
+      'withdrawal_requested_at = NULL'
+    ];
+    if (studentColumns.has('updated_at')) {
+      setParts.push('updated_at = NOW()');
+    }
+
+    await pool.query(
+      `UPDATE public.students SET ${setParts.join(', ')} WHERE student_id = $1`,
+      [studentId]
+    );
 
     return res.json({
       success: true,

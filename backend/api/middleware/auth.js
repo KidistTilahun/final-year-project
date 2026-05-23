@@ -9,10 +9,8 @@ const { recordSystemLog } = require('../utils/systemLog');
 async function resolveAppUserByIdentity(uid, email) {
   // schemaCache: zero DB round-trip after first request in this process
   const hasDepartment = await hasColumn('users', 'department');
-  const hasIsDisabled = await hasColumn('users', 'is_disabled');
 
   const departmentExpr = hasDepartment ? 'department' : "NULL::text AS department";
-  const isDisabledExpr = hasIsDisabled ? 'is_disabled' : "FALSE AS is_disabled";
 
   const result = await pool.query(
     `SELECT
@@ -20,8 +18,7 @@ async function resolveAppUserByIdentity(uid, email) {
        email,
        full_name,
        role,
-       ${departmentExpr},
-       ${isDisabledExpr}
+       ${departmentExpr}
      FROM public.users
      WHERE ($1::text IS NOT NULL AND firebase_uid = $1)
         OR ($2::text IS NOT NULL AND LOWER(email) = LOWER($2))
@@ -54,11 +51,6 @@ async function authenticateRequest(req, res, next) {
     const email = decoded.email ? String(decoded.email).trim().toLowerCase() : null;
     const appUser = await resolveAppUserByIdentity(decoded.uid, email);
 
-    // Check if user is disabled
-    if (appUser?.is_disabled) {
-      return res.status(403).json({ error: 'Account is disabled' });
-    }
-
     req.auth = {
       uid: decoded.uid,
       email,
@@ -71,7 +63,6 @@ async function authenticateRequest(req, res, next) {
       role: normalizeRole(appUser?.role),
       department: appUser?.department || null,
       full_name: appUser?.full_name || decoded.name || null,
-      is_disabled: appUser?.is_disabled || false,
     };
 
     next();
