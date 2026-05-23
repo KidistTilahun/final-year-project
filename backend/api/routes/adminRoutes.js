@@ -72,7 +72,7 @@ router.put('/users/:id', authenticateRequest, requireRoles(['admin']), async (re
   }
 });
 
-// DELETE /api/admin/users/:id — soft delete admin user
+// DELETE /api/admin/users/:id — disable admin user
 router.delete('/users/:id', authenticateRequest, requireRoles(['admin']), async (req, res) => {
   try {
     const { id } = req.params;
@@ -82,21 +82,49 @@ router.delete('/users/:id', authenticateRequest, requireRoles(['admin']), async 
 
     const user = userRes.rows[0];
 
-    // Soft delete by updating deleted_at
-    await pool.query('UPDATE public.users SET deleted_at = NOW() WHERE user_id = $1', [id]);
+    // Disable user instead of soft delete
+    await pool.query('UPDATE public.users SET is_disabled = TRUE WHERE user_id = $1', [id]);
 
     await auditLog(
       req,
-      'admin.user.soft_delete',
+      'admin.user.disable',
       { type: 'user', id },
       user,
-      { ...user, deleted_at: new Date().toISOString() }
+      { ...user, is_disabled: true }
     );
 
-    res.json({ success: true, message: 'Admin user soft-deleted' });
+    res.json({ success: true, message: 'Admin user disabled' });
   } catch (error) {
-    console.error('Failed to delete admin user:', error);
-    res.status(500).json({ error: 'Failed to delete admin user' });
+    console.error('Failed to disable admin user:', error);
+    res.status(500).json({ error: 'Failed to disable admin user' });
+  }
+});
+
+// POST /api/admin/users/:id/restore — restore disabled admin user
+router.post('/users/:id/restore', authenticateRequest, requireRoles(['admin']), async (req, res) => {
+  try {
+    const { id } = req.params;
+    // Get user details for auditing
+    const userRes = await pool.query('SELECT * FROM public.users WHERE user_id = $1', [id]);
+    if (userRes.rows.length === 0) return res.status(404).json({ error: 'User not found' });
+
+    const user = userRes.rows[0];
+
+    // Restore disabled user
+    await pool.query('UPDATE public.users SET is_disabled = FALSE WHERE user_id = $1', [id]);
+
+    await auditLog(
+      req,
+      'admin.user.restore',
+      { type: 'user', id },
+      user,
+      { ...user, is_disabled: false }
+    );
+
+    res.json({ success: true, message: 'Admin user restored' });
+  } catch (error) {
+    console.error('Failed to restore admin user:', error);
+    res.status(500).json({ error: 'Failed to restore admin user' });
   }
 });
 
