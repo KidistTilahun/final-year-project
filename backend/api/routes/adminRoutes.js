@@ -273,6 +273,7 @@ async function ensureContractsTable(client) {
       academic_year_text varchar(9);
       new_data jsonb;
       program_text varchar(100);
+      contracts_academic_year_type text;
     BEGIN
       current_year := EXTRACT(YEAR FROM CURRENT_DATE)::integer;
       academic_year_text := current_year::text || '/' || (current_year + 1)::text;
@@ -280,30 +281,65 @@ async function ensureContractsTable(client) {
       -- Use JSON lookup so this trigger works with both legacy and normalized students schemas.
       program_text := COALESCE(new_data ->> 'department', 'Unknown Program');
 
-      INSERT INTO public.contracts (
-        student_id,
-        university_name,
-        program,
-        academic_year,
-        tuition_share_percent,
-        boarding_full_cost,
-        signed_at,
-        is_active,
-        created_at,
-        updated_at
-      ) VALUES (
-        NEW.student_id,
-        'Hawassa University',
-        program_text,
-        academic_year_text,
-        15.00,
-        TRUE,
-        NOW(),
-        TRUE,
-        NOW(),
-        NOW()
-      )
-      ON CONFLICT (student_id) DO NOTHING;
+      SELECT data_type
+      INTO contracts_academic_year_type
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'contracts'
+        AND column_name = 'academic_year'
+      LIMIT 1;
+
+      IF contracts_academic_year_type IN ('integer', 'smallint', 'bigint') THEN
+        INSERT INTO public.contracts (
+          student_id,
+          university_name,
+          program,
+          academic_year,
+          tuition_share_percent,
+          boarding_full_cost,
+          signed_at,
+          is_active,
+          created_at,
+          updated_at
+        ) VALUES (
+          NEW.student_id,
+          'Hawassa University',
+          program_text,
+          current_year,
+          15.00,
+          TRUE,
+          NOW(),
+          TRUE,
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT (student_id) DO NOTHING;
+      ELSE
+        INSERT INTO public.contracts (
+          student_id,
+          university_name,
+          program,
+          academic_year,
+          tuition_share_percent,
+          boarding_full_cost,
+          signed_at,
+          is_active,
+          created_at,
+          updated_at
+        ) VALUES (
+          NEW.student_id,
+          'Hawassa University',
+          program_text,
+          academic_year_text,
+          15.00,
+          TRUE,
+          NOW(),
+          TRUE,
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT (student_id) DO NOTHING;
+      END IF;
 
       RETURN NEW;
     END;

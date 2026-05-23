@@ -632,4 +632,95 @@ END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_fayda_config_institution_code
 	ON public.fayda_config (institution_code);
 
+-- ---------------------------------------------------------------------------
+-- Trigger compatibility: create contract on student insert
+-- Works whether contracts.academic_year is integer or varchar/text
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.create_contract_for_new_student()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+	current_year integer;
+	academic_year_text varchar(9);
+	new_data jsonb;
+	program_text varchar(100);
+	contracts_academic_year_type text;
+BEGIN
+	current_year := EXTRACT(YEAR FROM CURRENT_DATE)::integer;
+	academic_year_text := current_year::text || '/' || (current_year + 1)::text;
+	new_data := to_jsonb(NEW);
+	program_text := COALESCE(new_data ->> 'department', 'Unknown Program');
+
+	SELECT data_type
+	INTO contracts_academic_year_type
+	FROM information_schema.columns
+	WHERE table_schema = 'public'
+	  AND table_name = 'contracts'
+	  AND column_name = 'academic_year'
+	LIMIT 1;
+
+	IF contracts_academic_year_type IN ('integer', 'smallint', 'bigint') THEN
+		INSERT INTO public.contracts (
+			student_id,
+			university_name,
+			program,
+			academic_year,
+			tuition_share_percent,
+			boarding_full_cost,
+			signed_at,
+			is_active,
+			created_at,
+			updated_at
+		) VALUES (
+			NEW.student_id,
+			'Hawassa University',
+			program_text,
+			current_year,
+			15.00,
+			TRUE,
+			NOW(),
+			TRUE,
+			NOW(),
+			NOW()
+		)
+		ON CONFLICT (student_id) DO NOTHING;
+	ELSE
+		INSERT INTO public.contracts (
+			student_id,
+			university_name,
+			program,
+			academic_year,
+			tuition_share_percent,
+			boarding_full_cost,
+			signed_at,
+			is_active,
+			created_at,
+			updated_at
+		) VALUES (
+			NEW.student_id,
+			'Hawassa University',
+			program_text,
+			academic_year_text,
+			15.00,
+			TRUE,
+			NOW(),
+			TRUE,
+			NOW(),
+			NOW()
+		)
+		ON CONFLICT (student_id) DO NOTHING;
+	END IF;
+
+	RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_create_contract_for_new_student ON public.students;
+
+CREATE TRIGGER trg_create_contract_for_new_student
+AFTER INSERT ON public.students
+FOR EACH ROW
+EXECUTE FUNCTION public.create_contract_for_new_student();
+
 COMMIT;
