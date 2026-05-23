@@ -3,11 +3,29 @@ const pool = require('../config/db');
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { auditLog } = require('../utils/auditLog');
 const { getColumns } = require('../utils/schemaCache');
+const { sendRoleNotification } = require('../utils/notifications');
 
 const router = express.Router();
 
 // Alias so all existing call-sites keep working unchanged.
 const getAvailableColumns = getColumns;
+
+/** Tuition share % tiers used by registrar import and department credit updates. */
+function tuitionShareFromCredits(credits) {
+  if (!Number.isFinite(credits)) return null;
+  if (credits >= 15) return 15.0;
+  if (credits >= 12) return 11.25;
+  if (credits >= 8) return 7.5;
+  if (credits >= 1) return 3.75;
+  return 0.0;
+}
+
+function resolveDepartmentScope(req, bodyDepartment = '') {
+  if (req.user?.role === 'admin') {
+    return String(bodyDepartment || req.query?.department || '').trim() || null;
+  }
+  return String(req.user?.department || '').trim() || null;
+}
 
 async function ensureDepartmentClearanceColumn() {
   const studentColumns = await getAvailableColumns('students', ['department_clearance']);
@@ -35,6 +53,8 @@ router.get('/students', async (req, res) => {
       'enrollment_status',
       'withdrawal_requested_at',
       'credit_load',
+      'credits_registered',
+      'tuition_share_percent',
       'department_clearance',
       'updated_at',
     ]);
@@ -67,7 +87,14 @@ router.get('/students', async (req, res) => {
     const withdrawalRequestedAtExpr = studentColumns.has('withdrawal_requested_at')
       ? 's.withdrawal_requested_at'
       : 'NULL::timestamp';
-    const creditLoadExpr = studentColumns.has('credit_load') ? 's.credit_load' : 'NULL::numeric';
+    const creditsRegisteredExpr =
+      studentColumns.has('credits_registered') && studentColumns.has('credit_load')
+        ? 'COALESCE(s.credits_registered, s.credit_load::integer) AS credits_registered'
+        : studentColumns.has('credits_registered')
+        ? 's.credits_registered'
+        : studentColumns.has('credit_load')
+        ? 's.credit_load::integer AS credits_registered'
+        : 'NULL::integer AS credits_registered';
     const departmentClearanceExpr = studentColumns.has('department_clearance')
       ? 's.department_clearance'
       : "'PENDING'::text";
@@ -81,7 +108,7 @@ router.get('/students', async (req, res) => {
          ${emailExpr} AS email,
          s.department,
          ${campusExpr} AS campus,
-         ${creditLoadExpr} AS credit_load,
+         ${creditsRegisteredExpr},
          ${enrollmentExpr} AS enrollment_status,
          ${withdrawalRequestedAtExpr} AS withdrawal_requested_at,
          ${departmentClearanceExpr} AS department_clearance,
@@ -100,6 +127,108 @@ router.get('/students', async (req, res) => {
   } catch (error) {
     console.error('Department students list error:', error);
     res.status(500).json({ error: 'Failed to load department students' });
+  }
+});
+
+// PUT /api/department/students/:id/credits — record credit hours for withdrawal / tuition share
+router.put('/students/:id/credits', async (req, res) => {
+  try {
+    const studentId = Number(req.params.id);
+    const rawCredits = req.body?.credits_registered;
+
+    if (!Number.isFinite(studentId) || studentId <= 0) {
+      return res.status(400).json({ error: 'Invalid student id' });
+    }
+
+    let credits = null;
+    if (rawCredits !== null && rawCredits !== undefined && rawCredits !== '') {
+      credits = Number.parseInt(String(rawCredits), 10);
+      if (!Number.isFinite(credits) || credits < 0) {
+        return res.status(400).json({ error: 'credits_registered must be a non-negative integer' });
+      }
+    }
+
+    const department = resolveDepartmentScope(req, req.body?.department);
+    if (req.user?.role !== 'admin' && !department) {
+      return res.status(400).json({ error: 'No department is configured for this user' });
+    }
+
+    const studentColumns = await getAvailableColumns('students', [
+      'department',
+      'credits_registered',
+      'credit_load',
+      'tuition_share_percent',
+      'updated_at',
+    ]);
+
+    if (!studentColumns.has('credits_registered') && !studentColumns.has('credit_load')) {
+      return res.status(400).json({
+        error:
+          'students table is missing credits_registered. Run add_credit_load_adjustment.sql migration first.',
+      });
+    }
+
+    const setParts = [];
+    const vals = [];
+    const addSet = (col, val) => {
+      setParts.push(`${col} = $${vals.length + 1}`);
+      vals.push(val);
+    };
+
+    if (studentColumns.has('credits_registered')) {
+      addSet('credits_registered', credits);
+    }
+    if (studentColumns.has('credit_load')) {
+      addSet('credit_load', credits);
+    }
+    if (studentColumns.has('tuition_share_percent')) {
+      const share = tuitionShareFromCredits(credits);
+      if (share !== null) {
+        addSet('tuition_share_percent', share);
+      }
+    }
+    if (studentColumns.has('updated_at')) {
+      setParts.push('updated_at = NOW()');
+    }
+
+    if (setParts.length === 0) {
+      return res.status(400).json({ error: 'No credit columns available to update' });
+    }
+
+    vals.push(studentId);
+    const studentIdParam = vals.length;
+    vals.push(department);
+
+    const result = await pool.query(
+      `UPDATE public.students
+       SET ${setParts.join(', ')}
+       WHERE student_id = $${studentIdParam}
+         AND ($${studentIdParam + 1}::text IS NULL OR LOWER(COALESCE(department, '')) = LOWER($${studentIdParam + 1}))
+       RETURNING student_id,
+         department,
+         ${studentColumns.has('credits_registered') ? 'credits_registered' : 'NULL::integer AS credits_registered'},
+         ${studentColumns.has('tuition_share_percent') ? 'tuition_share_percent' : 'NULL::numeric AS tuition_share_percent'},
+         ${studentColumns.has('updated_at') ? 'updated_at' : 'NOW()::timestamp AS updated_at'}`,
+      vals
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'Student not found in your department' });
+    }
+
+    await auditLog(req, 'student.credits_update', { type: 'student', id: studentId }, null, result.rows[0], {
+      credits_registered: credits,
+      department: department || null,
+    });
+
+    return res.json({
+      success: true,
+      message: 'Credits updated',
+      student: result.rows[0],
+    });
+  } catch (error) {
+    console.error('Department credits update error:', error);
+    return res.status(500).json({ error: 'Failed to update credits' });
   }
 });
 
@@ -180,7 +309,9 @@ router.post('/students/:id/withdrawal/approve', async (req, res) => {
 
     const studentColumns = await getAvailableColumns('students', [
       'department',
+      'full_name',
       'withdrawal_requested_at',
+      'withdrawal_status',
       'department_withdrawal_approved',
       'updated_at',
     ]);
@@ -199,20 +330,35 @@ router.post('/students/:id/withdrawal/approve', async (req, res) => {
       return res.status(400).json({ error: 'No department is configured for this user' });
     }
 
+    const statusClause =
+      approved && studentColumns.has('withdrawal_status')
+        ? ", withdrawal_status = 'academic_approved'"
+        : '';
+
+    const returningCols = [
+      'student_id',
+      'department',
+      'department_withdrawal_approved',
+      'withdrawal_requested_at',
+      studentColumns.has('full_name') ? 'full_name' : null,
+      studentColumns.has('withdrawal_status') ? 'withdrawal_status' : null,
+      studentColumns.has('updated_at') ? 'updated_at' : 'NOW()::timestamp AS updated_at',
+    ].filter(Boolean);
+
     const query = studentColumns.has('updated_at')
       ? `UPDATE public.students
-         SET department_withdrawal_approved = $2,
+         SET department_withdrawal_approved = $2${statusClause},
              updated_at = NOW()
          WHERE student_id = $1
            AND withdrawal_requested_at IS NOT NULL
            AND ($3::text IS NULL OR LOWER(COALESCE(department, '')) = LOWER($3))
-         RETURNING student_id, department, department_withdrawal_approved, withdrawal_requested_at, updated_at`
+         RETURNING ${returningCols.join(', ')}`
       : `UPDATE public.students
-         SET department_withdrawal_approved = $2
+         SET department_withdrawal_approved = $2${statusClause}
          WHERE student_id = $1
            AND withdrawal_requested_at IS NOT NULL
            AND ($3::text IS NULL OR LOWER(COALESCE(department, '')) = LOWER($3))
-         RETURNING student_id, department, department_withdrawal_approved, withdrawal_requested_at, NOW()::timestamp AS updated_at`;
+         RETURNING ${returningCols.join(', ')}`;
 
     const result = await pool.query(query, [studentId, approved, department || null]);
 
@@ -225,6 +371,23 @@ router.post('/students/:id/withdrawal/approve', async (req, res) => {
     }
 
     const action = approved ? 'approved' : 'rejected';
+
+    if (approved) {
+      try {
+        const studentName =
+          studentColumns.has('full_name') && result.rows[0].full_name
+            ? result.rows[0].full_name
+            : `Student #${studentId}`;
+        await sendRoleNotification(
+          ['FINANCE', 'FINANCE_OFFICER', 'ADMIN'],
+          'Withdrawal Ready for Finance Review',
+          `${studentName} was academically approved for withdrawal. Please calculate final cost sharing and notify the student.`,
+          { type: 'finance_review_needed', student_id: String(studentId) }
+        );
+      } catch (notifErr) {
+        console.error('Failed to notify finance after withdrawal approval:', notifErr);
+      }
+    }
 
     await auditLog(
       req,

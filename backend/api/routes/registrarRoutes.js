@@ -1665,17 +1665,15 @@ router.post('/students/:id/withdrawal/finance-approve', async (req, res) => {
       });
     }
 
-    // Mark finance approved, update withdrawal_status, and set enrollment to WITHDRAWN
-    const enrollmentCols = await getAvailableColumns('students', ['enrollment_status', 'registrar_withdrawal_processed']);
+    // Mark finance approved, update withdrawal_status, and set enrollment to WITHDRAWN.
+    // Do not set registrar_withdrawal_processed here — the registrar finalizes via POST .../withdrawal/process.
+    const enrollmentCols = await getAvailableColumns('students', ['enrollment_status']);
     const setParts = ['finance_withdrawal_approved = TRUE'];
     if (studentCols.has('withdrawal_status')) {
       setParts.push("withdrawal_status = 'finance_approved'");
     }
     if (enrollmentCols.has('enrollment_status')) {
       setParts.push("enrollment_status = 'WITHDRAWN'");
-    }
-    if (enrollmentCols.has('registrar_withdrawal_processed')) {
-      setParts.push('registrar_withdrawal_processed = TRUE');
     }
     if (studentCols.has('updated_at')) {
       setParts.push('updated_at = NOW()');

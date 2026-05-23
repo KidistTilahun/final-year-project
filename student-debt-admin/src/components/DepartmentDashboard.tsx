@@ -39,6 +39,7 @@ export default function DepartmentDashboard() {
   const [students, setStudents] = useState<DepartmentStudent[]>([])
   const [department, setDepartment] = useState('')
   const [loading, setLoading] = useState(true)
+  const [creditDrafts, setCreditDrafts] = useState<Record<number, string>>({})
   const [snackbar, setSnackbar] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
     open: false,
     message: '',
@@ -62,6 +63,14 @@ export default function DepartmentDashboard() {
       )
       setStudents(response.data.students)
       setDepartment(response.data.department)
+      setCreditDrafts(
+        Object.fromEntries(
+          response.data.students.map((student) => [
+            student.student_id,
+            student.credits_registered == null ? '' : String(student.credits_registered),
+          ])
+        )
+      )
     } catch (error: unknown) {
       console.error('Failed to load department students:', error)
       const message =
@@ -139,9 +148,12 @@ export default function DepartmentDashboard() {
     }
 
     try {
-      await api.put(`/api/department/students/${studentId}/credits`, { credits_registered: credits })
+      await api.put(`/api/department/students/${studentId}/credits`, {
+        credits_registered: credits,
+        ...(role === 'admin' && userDepartment ? { department: userDepartment } : {}),
+      })
       setSnackbar({ open: true, message: 'Credits updated', severity: 'success' })
-      loadStudents()
+      await loadStudents()
     } catch (err: any) {
       setSnackbar({
         open: true,
@@ -195,8 +207,14 @@ export default function DepartmentDashboard() {
                       <TextField
                         size="small"
                         type="number"
-                        value={student.credits_registered ?? ''}
-                        onChange={(e) => handleUpdateCredits(student.student_id, e.target.value)}
+                        value={creditDrafts[student.student_id] ?? ''}
+                        onChange={(e) =>
+                          setCreditDrafts((prev) => ({
+                            ...prev,
+                            [student.student_id]: e.target.value,
+                          }))
+                        }
+                        onBlur={(e) => handleUpdateCredits(student.student_id, e.target.value)}
                         sx={{ width: 80 }}
                       />
                     </TableCell>
