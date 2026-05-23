@@ -16,11 +16,12 @@ import {
   Alert,
   Snackbar,
 } from '@mui/material';
-import { DataGrid, GridColDef, GridRowId, GridRowSelectionModel } from '@mui/x-data-grid';
-import { Download as DownloadIcon, Add as AddIcon } from '@mui/icons-material';
+import { DataGrid, GridColDef, GridRowId, GridRowSelectionModel, GridRowClassNameParams } from '@mui/x-data-grid';
+import { Download as DownloadIcon, Add as AddIcon, Restore as RestoreIcon } from '@mui/icons-material';
 import DescriptionIcon from '@mui/icons-material/Description';
 import AccountBalanceWalletIcon from '@mui/icons-material/AccountBalanceWallet';
 import DeleteIcon from '@mui/icons-material/Delete';
+import { Chip, Tooltip } from '@mui/material';
 import api from '../services/api';
 import { Student } from '../types/student';
 import AddStudentModal from './AddStudentModal';
@@ -127,7 +128,7 @@ export default function StudentManagement() {
 
   const loadStudents = async () => {
     try {
-      const res = await api.get<{ students: Student[] }>('/api/admin/students');
+      const res = await api.get<{ students: Student[] }>('/api/admin/students?includeDeleted=true');
       setStudents(res.data.students);
     } catch (err) {
       console.error('Failed to load students', err);
@@ -233,6 +234,28 @@ export default function StudentManagement() {
 
   const handleDeleteClick = (studentId: number, studentName: string) => {
     setDeleteModal({ open: true, studentId, studentName });
+  };
+
+  const handleRestoreStudent = async (student: Student) => {
+    if (!window.confirm(`Restore student ${student.full_name}?`)) return;
+    try {
+      await api.post(`/api/admin/students/${student.student_id}/restore`, {}, {
+        headers: { 'X-Confirm-Action': 'true' }
+      });
+      setSnackbar({
+        open: true,
+        message: '✅ Student restored successfully',
+        severity: 'success',
+      });
+      loadStudents();
+    } catch (err: any) {
+      console.error('Restore failed', err);
+      setSnackbar({
+        open: true,
+        message: err.response?.data?.error || '❌ Restore failed',
+        severity: 'error',
+      });
+    }
   };
 
   const handleViewContract = async (student: Student) => {
@@ -584,24 +607,31 @@ export default function StudentManagement() {
     {
       field: 'enrollment_status',
       headerName: 'Status',
-      width: 120,
-      renderCell: (params) =>
-        isFinanceView ? (
-          <span>{params.value || '-'}</span>
-        ) : (
-          <TextField
-            size="small"
-            select
-            value={params.value || ''}
-            onChange={(e) => handleEdit(params.row.student_id, 'enrollment_status', e.target.value)}
-            sx={{ width: '100%' }}
-          >
-            <MenuItem value="Active">Active</MenuItem>
-            <MenuItem value="Graduated">Graduated</MenuItem>
-            <MenuItem value="Suspended">Suspended</MenuItem>
-            <MenuItem value="Withdrawn">Withdrawn</MenuItem>
-          </TextField>
-        ),
+      width: 150,
+      renderCell: (params) => (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          {params.row.deleted_at ? (
+            <Chip label="Deleted" size="small" color="error" variant="outlined" />
+          ) : (
+            isFinanceView ? (
+              <span>{params.value || '-'}</span>
+            ) : (
+              <TextField
+                size="small"
+                select
+                value={params.value || ''}
+                onChange={(e) => handleEdit(params.row.student_id, 'enrollment_status', e.target.value)}
+                sx={{ width: '100%' }}
+              >
+                <MenuItem value="Active">Active</MenuItem>
+                <MenuItem value="Graduated">Graduated</MenuItem>
+                <MenuItem value="Suspended">Suspended</MenuItem>
+                <MenuItem value="Withdrawn">Withdrawn</MenuItem>
+              </TextField>
+            )
+          )}
+        </Box>
+      ),
     },
     {
       field: 'actions',
@@ -610,34 +640,50 @@ export default function StudentManagement() {
       sortable: false,
       renderCell: (params) => (
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
-          {!isFinanceView && (
-            <Button
-              size="small"
-              startIcon={<DescriptionIcon />}
-              onClick={() => handleViewContract(params.row as Student)}
-              sx={{ whiteSpace: 'nowrap' }}
-            >
-              View Contract
-            </Button>
-          )}
-          <Button
-            size="small"
-            startIcon={<AccountBalanceWalletIcon />}
-            onClick={() => handleViewDebt(params.row as Student)}
-            sx={{ whiteSpace: 'nowrap' }}
-          >
-            View Debt
-          </Button>
-          {!isFinanceView && (
-            <Button
-              color="error"
-              size="small"
-              startIcon={<DeleteIcon />}
-              onClick={() => handleDeleteClick(params.row.student_id, params.row.full_name)}
-              sx={{ whiteSpace: 'nowrap' }}
-            >
-              Delete
-            </Button>
+          {params.row.deleted_at ? (
+            <Tooltip title="Restore Student">
+              <Button
+                size="small"
+                variant="outlined"
+                color="success"
+                startIcon={<RestoreIcon />}
+                onClick={() => handleRestoreStudent(params.row as Student)}
+              >
+                Restore
+              </Button>
+            </Tooltip>
+          ) : (
+            <>
+              {!isFinanceView && (
+                <Button
+                  size="small"
+                  startIcon={<DescriptionIcon />}
+                  onClick={() => handleViewContract(params.row as Student)}
+                  sx={{ whiteSpace: 'nowrap' }}
+                >
+                  View Contract
+                </Button>
+              )}
+              <Button
+                size="small"
+                startIcon={<AccountBalanceWalletIcon />}
+                onClick={() => handleViewDebt(params.row as Student)}
+                sx={{ whiteSpace: 'nowrap' }}
+              >
+                View Debt
+              </Button>
+              {!isFinanceView && (
+                <Button
+                  color="error"
+                  size="small"
+                  startIcon={<DeleteIcon />}
+                  onClick={() => handleDeleteClick(params.row.student_id, params.row.full_name)}
+                  sx={{ whiteSpace: 'nowrap' }}
+                >
+                  Delete
+                </Button>
+              )}
+            </>
           )}
         </Box>
       ),
@@ -727,12 +773,23 @@ export default function StudentManagement() {
         )}
       </Box>
 
-      <Paper sx={{ height: 'calc(100vh - 260px)', width: '100%' }}>
+      <Paper sx={{
+        height: 'calc(100vh - 260px)',
+        width: '100%',
+        '& .deleted-row': {
+          opacity: 0.6,
+          bgcolor: 'rgba(0, 0, 0, 0.04)',
+          '&:hover': {
+            bgcolor: 'rgba(0, 0, 0, 0.08)',
+          }
+        }
+      }}>
         <DataGrid
           rows={filteredStudents}
           columns={columns}
           loading={loading}
           getRowId={(row) => row.student_id}
+          getRowClassName={(params: GridRowClassNameParams) => params.row.deleted_at ? 'deleted-row' : ''}
           pageSizeOptions={[10, 25, 50]}
           initialState={{
             pagination: { paginationModel: { pageSize: 25 } },

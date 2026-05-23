@@ -13,9 +13,11 @@ import {
   Typography,
 } from '@mui/material'
 import api from '../services/api'
-import { DataGrid, GridColDef } from '@mui/x-data-grid'
+import { DataGrid, GridColDef, GridRowClassNameParams } from '@mui/x-data-grid'
 import DeleteIcon from '@mui/icons-material/Delete'
 import EditIcon from '@mui/icons-material/Edit'
+import RestoreIcon from '@mui/icons-material/Restore'
+import { Chip, Tooltip } from '@mui/material'
 import { AdminUser } from '../types/adminUser'
 
 type AdminRole = 'registrar' | 'department_head' | 'finance' | 'admin'
@@ -58,7 +60,7 @@ export default function AdminUserManagement() {
   const fetchUsers = async () => {
     setLoading(true)
     try {
-      const res = await api.get<{ users: AdminUser[] }>('/api/admin/users')
+      const res = await api.get<{ users: AdminUser[] }>('/api/admin/users?includeDeleted=true')
       setUsers(res.data.users)
     } catch (err) {
       setSnackbar({ open: true, message: 'Failed to load admin users', severity: 'error' })
@@ -105,10 +107,23 @@ export default function AdminUserManagement() {
     if (!window.confirm(`Delete user ${user.email}?`)) return
     try {
       await api.delete(`/api/admin/users/${user.user_id}`)
-      setSnackbar({ open: true, message: 'User deleted', severity: 'success' })
+      setSnackbar({ open: true, message: 'User soft-deleted', severity: 'success' })
       fetchUsers()
     } catch (err: any) {
       setSnackbar({ open: true, message: err?.response?.data?.error || 'Failed to delete user', severity: 'error' })
+    }
+  }
+
+  const handleRestoreUser = async (user: AdminUser) => {
+    if (!window.confirm(`Restore user ${user.email}?`)) return
+    try {
+      await api.post(`/api/admin/users/${user.user_id}/restore`, {}, {
+        headers: { 'X-Confirm-Action': 'true' }
+      })
+      setSnackbar({ open: true, message: 'User restored', severity: 'success' })
+      fetchUsers()
+    } catch (err: any) {
+      setSnackbar({ open: true, message: err?.response?.data?.error || 'Failed to restore user', severity: 'error' })
     }
   }
 
@@ -208,7 +223,19 @@ export default function AdminUserManagement() {
         Student passwords are never viewable. New admin users receive a default password and should change it on first login.
       </Alert>
 
-      <Paper elevation={0} sx={{ border: '1px solid #e7ebf2', borderRadius: 3, p: 3, mb: 2 }}>
+      <Paper elevation={0} sx={{
+        border: '1px solid #e7ebf2',
+        borderRadius: 3,
+        p: 3,
+        mb: 2,
+        '& .deleted-row': {
+          opacity: 0.6,
+          bgcolor: 'rgba(0, 0, 0, 0.04)',
+          '&:hover': {
+            bgcolor: 'rgba(0, 0, 0, 0.08)',
+          }
+        }
+      }}>
         <Typography variant="h6" sx={{ fontWeight: 700, mb: 1 }}>
           Administrative Users
         </Typography>
@@ -227,20 +254,36 @@ export default function AdminUserManagement() {
                 default: return params.value
               }
             } },
+            { field: 'status', headerName: 'Status', width: 120, renderCell: (params) => (
+              params.row.deleted_at
+                ? <Chip label="Deleted" size="small" color="error" variant="outlined" />
+                : <Chip label="Active" size="small" color="success" variant="outlined" />
+            ) },
             { field: 'department', headerName: 'Department', width: 160 },
             { field: 'created_at', headerName: 'Created', width: 160, valueGetter: (params) => params.value ? new Date(params.value).toLocaleString() : '—' },
-            { field: 'actions', headerName: 'Actions', width: 140, sortable: false, renderCell: (params) => (
+            { field: 'actions', headerName: 'Actions', width: 180, sortable: false, renderCell: (params) => (
               <Box sx={{ display: 'flex', gap: 1 }}>
-                <Button size="small" startIcon={<EditIcon />} onClick={() => handleEditClick(params.row)}>
-                  Edit
-                </Button>
-                <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={() => handleDeleteUser(params.row)}>
-                  Delete
-                </Button>
+                {params.row.deleted_at ? (
+                  <Tooltip title="Restore User">
+                    <Button size="small" variant="outlined" color="success" startIcon={<RestoreIcon />} onClick={() => handleRestoreUser(params.row)}>
+                      Restore
+                    </Button>
+                  </Tooltip>
+                ) : (
+                  <>
+                    <Button size="small" startIcon={<EditIcon />} onClick={() => handleEditClick(params.row)}>
+                      Edit
+                    </Button>
+                    <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={() => handleDeleteUser(params.row)}>
+                      Delete
+                    </Button>
+                  </>
+                )}
               </Box>
             ) },
           ] as GridColDef[]}
           getRowId={(row) => row.user_id}
+          getRowClassName={(params: GridRowClassNameParams) => params.row.deleted_at ? 'deleted-row' : ''}
           autoHeight
           loading={loading}
           pageSizeOptions={[5, 10, 25]}

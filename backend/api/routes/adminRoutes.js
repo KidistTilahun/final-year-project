@@ -17,8 +17,11 @@ const router = express.Router();
 // GET /api/admin/users — list all admin users (not students)
 router.get('/users', authenticateRequest, requireRoles(['admin']), async (req, res) => {
   try {
+    const includeDeleted = req.query.includeDeleted === 'true';
+    const tableName = includeDeleted ? '_users_data' : 'users';
+
     const userCols = await getAvailableColumns('users', [
-      'updated_at', 'created_at', 'full_name', 'department',
+      'updated_at', 'created_at', 'full_name', 'department', 'deleted_at',
     ]);
 
     const fullNameExpr = userCols.has('full_name') ? 'full_name' : "''::text AS full_name";
@@ -29,11 +32,12 @@ router.get('/users', authenticateRequest, requireRoles(['admin']), async (req, r
       : userCols.has('created_at')
       ? 'created_at AS updated_at'
       : 'NOW() AS updated_at';
+    const deletedAtExpr = userCols.has('deleted_at') ? 'deleted_at' : 'NULL::timestamp AS deleted_at';
     const orderExpr = userCols.has('created_at') ? 'created_at DESC' : 'user_id DESC';
 
     const result = await pool.query(
-      `SELECT user_id, email, ${fullNameExpr}, role, ${departmentExpr}, ${createdAtExpr}, ${updatedAtExpr}
-       FROM public.users
+      `SELECT user_id, email, ${fullNameExpr}, role, ${departmentExpr}, ${createdAtExpr}, ${updatedAtExpr}, ${deletedAtExpr}
+       FROM public.${tableName}
        WHERE UPPER(COALESCE(role, '')) IN ('ADMIN', 'REGISTRAR', 'DEPARTMENT_HEAD', 'FINANCE_OFFICER')
        ORDER BY ${orderExpr}`
     );
@@ -455,6 +459,9 @@ router.post('/users', authenticateRequest, requireRoles(['admin']), async (req, 
 router.get('/students', async (req, res) => {
   console.log('✅ Admin students route hit');
   try {
+    const includeDeleted = req.query.includeDeleted === 'true';
+    const tableName = includeDeleted ? '_students_data' : 'students';
+
     const columnsResult = await pool.query(
       `SELECT column_name
        FROM information_schema.columns
@@ -472,6 +479,7 @@ router.get('/students', async (req, res) => {
         'enrollment_status',
         'created_at',
         'updated_at',
+        'deleted_at',
       ]]
     );
 
@@ -489,6 +497,7 @@ router.get('/students', async (req, res) => {
     const hasEnrollmentStatus = availableColumns.has('enrollment_status');
     const hasCreatedAt = availableColumns.has('created_at');
     const hasUpdatedAt = availableColumns.has('updated_at');
+    const hasDeletedAt = availableColumns.has('deleted_at');
 
     const fullNameExpr = hasStudentFullName
       ? 's.full_name'
@@ -513,6 +522,7 @@ router.get('/students', async (req, res) => {
     const updatedAtExpr = hasUpdatedAt
       ? 's.updated_at'
       : 'NULL::timestamp';
+    const deletedAtExpr = hasDeletedAt ? 's.deleted_at' : 'NULL::timestamp AS deleted_at';
     const needsUsersJoin = !hasStudentFullName || !hasStudentEmail;
 
     const result = await pool.query(`
@@ -528,8 +538,9 @@ router.get('/students', async (req, res) => {
         ${livingArrangementExpr} AS living_arrangement,
         ${enrollmentStatusExpr} AS enrollment_status,
         ${createdAtExpr} AS created_at,
-        ${updatedAtExpr} AS updated_at
-      FROM public.students s
+        ${updatedAtExpr} AS updated_at,
+        ${deletedAtExpr}
+      FROM public.${tableName} s
       ${needsUsersJoin ? 'LEFT JOIN public.users u ON s.user_id = u.user_id' : ''}
       ORDER BY s.student_number
     `);
