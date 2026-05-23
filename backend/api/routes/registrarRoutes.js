@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { sendPaymentNotification, sendRoleNotification } = require('../utils/notifications');
 const { getColumns } = require('../utils/schemaCache');
+const { roundMoney, safeBalance, MAX_MONEY_ETB } = require('../utils/money');
 
 const router = express.Router();
 
@@ -186,7 +187,9 @@ async function calculateFinalWithdrawalSettlement(studentId) {
   const proratedTuition = (tuitionCostPerYear * (tuitionSharePercent / 100)) * (daysEnrolled / academicYearDays);
   const proratedBoarding = boardingCostPerYear * (daysEnrolled / academicYearDays);
   const proratedFood = foodCostPerMonth * monthsEnrolled;
-  const finalBalance = Number((proratedTuition + proratedBoarding + proratedFood).toFixed(2));
+  const finalBalance = roundMoney(
+    Math.min(MAX_MONEY_ETB, proratedTuition + proratedBoarding + proratedFood)
+  );
 
   const existingDebtRes = await pool.query(
     `SELECT debt_id

@@ -4,6 +4,7 @@ const firebaseAdmin = require('../config/firebaseAdmin');
 const { verifyBearerIdentity } = require('../utils/firebaseIdentity');
 const { hasColumn, getColumns } = require('../utils/schemaCache');
 const { auditLog } = require('../utils/auditLog');
+const { validateMoneyInput, safeBalance } = require('../utils/money');
 
 function resolveStatusMode(sampleStatus) {
   const value = String(sampleStatus || '').trim();
@@ -211,13 +212,14 @@ exports.recordPayment = async (req, res) => {
       });
     }
 
-    const normalizedAmount = Number(amount);
-    if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
+    const amountCheck = validateMoneyInput(amount, { fieldName: 'Amount' });
+    if (!amountCheck.ok) {
       return res.status(400).json({
-        error: 'Amount must be a valid positive number',
+        error: amountCheck.error,
         code: 'INVALID_AMOUNT',
       });
     }
+    const normalizedAmount = amountCheck.value;
 
     const resolvedStudent = await resolveStudentFromRequest(req);
     if (!resolvedStudent) {
@@ -231,11 +233,12 @@ exports.recordPayment = async (req, res) => {
     await client.query('BEGIN');
 
     // schemaCache: no DB round-trip after first call
-    const debtColumns = await getColumns('debt_records', ['debt_id', 'student_id', 'academic_year']);
+    const debtColumns = await getColumns('debt_records', ['debt_id', 'student_id', 'academic_year', 'current_balance']);
 
     const hasAcademicYear = debtColumns.has('academic_year');
+    const hasCurrentBalance = debtColumns.has('current_balance');
     const debtResult = await client.query(
-      `SELECT debt_id
+      `SELECT debt_id${hasCurrentBalance ? ', current_balance' : ''}
        FROM public.debt_records
        WHERE student_id = $1
        ORDER BY ${hasAcademicYear ? "SPLIT_PART(academic_year::text, '/', 1) DESC NULLS LAST," : ''} debt_id DESC
@@ -253,6 +256,18 @@ exports.recordPayment = async (req, res) => {
     }
 
     const debtId = Number(debtResult.rows[0].debt_id);
+
+    if (hasCurrentBalance) {
+      const outstanding = safeBalance(debtResult.rows[0].current_balance);
+      if (normalizedAmount > outstanding + 0.01) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          error: `Payment amount (${normalizedAmount.toFixed(2)} ETB) exceeds outstanding balance (${outstanding.toFixed(2)} ETB)`,
+          code: 'AMOUNT_EXCEEDS_BALANCE',
+          outstandingBalance: outstanding,
+        });
+      }
+    }
 
     const latestStatusResult = await client.query(
       `SELECT status

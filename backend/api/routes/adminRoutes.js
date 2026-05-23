@@ -2433,9 +2433,12 @@ router.post('/debt/reconcile', async (req, res) => {
 
       const tuitionDebt = (tuitionCost * tuitionSharePercent) / 100;
       const foodDebt = foodCostPerMonth * FOOD_MONTHS_PER_YEAR;
-      const targetDebt = Number((tuitionDebt + boardingCost + foodDebt + healthInsuranceFee + otherFees).toFixed(2));
-      const paidTotal = paidByStudentId.get(studentId) || 0;
-      const currentBalance = Number(Math.max(0, targetDebt - paidTotal).toFixed(2));
+      const targetDebt = Math.min(
+        99999999.99,
+        Math.max(0, Number((tuitionDebt + boardingCost + foodDebt + healthInsuranceFee + otherFees).toFixed(2)))
+      );
+      const paidTotal = Math.min(99999999.99, Math.max(0, paidByStudentId.get(studentId) || 0));
+      const currentBalance = Number(Math.max(0, Math.min(targetDebt, targetDebt - paidTotal)).toFixed(2));
 
       const latestDebt = await client.query(
         `SELECT debt_id

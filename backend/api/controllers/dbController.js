@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 const { verifyBearerIdentity } = require('../utils/firebaseIdentity');
 const { hasColumn } = require('../utils/schemaCache');
+const { safeBalance, computeTotalPaid, roundMoney } = require('../utils/money');
 
 function normalizePaymentModel(value) {
   const normalized = String(value || '').trim().toLowerCase().replace(/[-\s]+/g, '_');
@@ -118,21 +119,21 @@ exports.getDebtBalance = async (req, res) => {
 
     const debt = result.rows[0];
     const paymentModel = normalizePaymentModel(debt.payment_model);
-    const initialAmount = Number(debt.initial_amount || 0);
-    const currentBalance = Number(debt.current_balance || 0);
-    const prePaymentAmount = Number(debt.pre_payment_amount || 0);
     const prePaymentCleared = Boolean(debt.pre_payment_clearance);
+    const initialAmount = safeBalance(debt.initial_amount);
+    const currentBalance = safeBalance(debt.current_balance);
+    const prePaymentAmount = safeBalance(debt.pre_payment_amount);
 
-    let totalPaid = initialAmount - currentBalance;
     let displayedBalance = currentBalance;
+    let totalPaid = computeTotalPaid(initialAmount, currentBalance);
     let isCleared = displayedBalance <= 0;
 
     if (paymentModel === 'pre_payment') {
       displayedBalance = prePaymentCleared ? 0 : prePaymentAmount;
-      totalPaid = prePaymentAmount - displayedBalance;
+      totalPaid = roundMoney(Math.max(0, prePaymentAmount - displayedBalance));
       isCleared = prePaymentCleared;
     } else if (paymentModel === 'hybrid') {
-      totalPaid += prePaymentAmount;
+      totalPaid = roundMoney(totalPaid + prePaymentAmount);
     }
 
     res.json({

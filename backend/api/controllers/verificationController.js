@@ -3,6 +3,7 @@ const { invalidatePaymentCaches } = require('../utils/cache');
 const { auditLog } = require('../utils/auditLog');
 const { sendPaymentNotification } = require('../utils/notifications');
 const { getColumns } = require('../utils/schemaCache');
+const { safeBalance, roundMoney, MAX_MONEY_ETB } = require('../utils/money');
 
 function resolveStatusMode(sampleStatus) {
   const value = String(sampleStatus || '').trim();
@@ -184,11 +185,11 @@ exports.verifyPayment = async (req, res) => {
 
       if (debtResult.rows.length > 0) {
         const debt = debtResult.rows[0];
-        const currentBalance = Number(debt.current_balance || 0);
-        const paymentAmount = Number(payment.amount || 0);
-        const newBalance = Math.max(0, currentBalance - paymentAmount);
+        const paymentAmount = safeBalance(payment.amount);
 
-        const debtSetClauses = ['current_balance = $1'];
+        const debtSetClauses = [
+          'current_balance = GREATEST(0, LEAST(current_balance - $1, $2::numeric))',
+        ];
         if (debtColumns.has('updated_at')) {
           debtSetClauses.push('updated_at = NOW()');
         } else if (debtColumns.has('last_updated')) {
@@ -198,8 +199,8 @@ exports.verifyPayment = async (req, res) => {
         await client.query(
           `UPDATE public.debt_records
            SET ${debtSetClauses.join(', ')}
-           WHERE debt_id = $2`,
-          [newBalance, debt.debt_id]
+           WHERE debt_id = $3`,
+          [paymentAmount, MAX_MONEY_ETB, debt.debt_id]
         );
       }
     }

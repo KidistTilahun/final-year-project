@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../config/db');
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { CACHE_KEYS, cacheGet, cacheSet, cacheDel } = require('../utils/cache');
+const { validateMoneyInput, MAX_MONEY_ETB } = require('../utils/money');
 
 const router = express.Router();
 
@@ -205,9 +206,11 @@ router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
     const otherFee     = Number(other_fees);
 
     if ([tuitionCost, boardingCost, foodCost, healthFee, otherFee].some(
-      (v) => Number.isNaN(v) || v < 0
+      (v) => Number.isNaN(v) || v < 0 || v > MAX_MONEY_ETB
     )) {
-      return res.status(400).json({ error: 'All fee values must be valid non-negative numbers' });
+      return res.status(400).json({
+        error: `All fee values must be valid non-negative numbers not exceeding ${MAX_MONEY_ETB.toLocaleString('en-ET')} ETB`,
+      });
     }
 
     const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);
@@ -321,9 +324,11 @@ router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
     const otherFee     = Number(other_fees);
 
     if ([tuitionCost, boardingCost, foodCost, healthFee, otherFee].some(
-      (v) => Number.isNaN(v) || v < 0
+      (v) => Number.isNaN(v) || v < 0 || v > MAX_MONEY_ETB
     )) {
-      return res.status(400).json({ error: 'All fee values must be valid non-negative numbers' });
+      return res.status(400).json({
+        error: `All fee values must be valid non-negative numbers not exceeding ${MAX_MONEY_ETB.toLocaleString('en-ET')} ETB`,
+      });
     }
 
     const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);

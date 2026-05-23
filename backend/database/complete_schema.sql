@@ -1,6 +1,10 @@
 -- HU Student Debt Management - General Schema
 -- Consolidated baseline schema for fresh deployments.
 -- Includes core debt-management tables plus cost-sharing compliance tables.
+--
+-- For EXISTING Supabase databases after code updates, run:
+--   backend/database/apply_schema_patches.sql
+-- (idempotent — safe to re-run each time schema changes)
 
 BEGIN;
 
@@ -13,7 +17,7 @@ CREATE TABLE IF NOT EXISTS public.users (
 	email VARCHAR(255) NOT NULL UNIQUE,
 	full_name VARCHAR(255),
 	role VARCHAR(50) NOT NULL DEFAULT 'student',
-	departments VARCHAR(100),
+	department VARCHAR(100),
 	fcm_token TEXT,
 	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
 	updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
@@ -107,8 +111,8 @@ CREATE INDEX IF NOT EXISTS idx_students_registrar_withdrawal_processed ON public
 CREATE TABLE IF NOT EXISTS public.debt_records (
 	debt_id SERIAL PRIMARY KEY,
 	student_id INTEGER NOT NULL REFERENCES public.students(student_id) ON DELETE CASCADE,
-	initial_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
-	current_balance NUMERIC(12,2) NOT NULL DEFAULT 0,
+	initial_amount NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (initial_amount >= 0 AND initial_amount <= 99999999.99),
+	current_balance NUMERIC(12,2) NOT NULL DEFAULT 0 CHECK (current_balance >= 0 AND current_balance <= 99999999.99),
 	academic_year VARCHAR(20),
 	is_final_settlement BOOLEAN NOT NULL DEFAULT FALSE,
 	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
@@ -126,7 +130,7 @@ CREATE TABLE IF NOT EXISTS public.payment_history (
 	payment_id SERIAL PRIMARY KEY,
 	debt_id INTEGER NOT NULL REFERENCES public.debt_records(debt_id) ON DELETE CASCADE,
 	student_id INTEGER REFERENCES public.students(student_id) ON DELETE SET NULL,
-	amount NUMERIC(12,2) NOT NULL,
+	amount NUMERIC(12,2) NOT NULL CHECK (amount >= 0 AND amount <= 99999999.99),
 	payment_method VARCHAR(50),
 	transaction_ref VARCHAR(255),
 	status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
@@ -200,7 +204,27 @@ CREATE TABLE IF NOT EXISTS public.semester_amounts (
 );
 
 -- ---------------------------------------------------------------------------
--- notifications
+-- app_notifications (in-app + push; avoids Supabase "notifications" view name clash)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.app_notifications (
+	notification_id BIGSERIAL PRIMARY KEY,
+	firebase_uid VARCHAR(255),
+	user_id INTEGER REFERENCES public.users(user_id) ON DELETE CASCADE,
+	title TEXT NOT NULL,
+	body TEXT NOT NULL,
+	data JSONB NOT NULL DEFAULT '{}'::jsonb,
+	is_read BOOLEAN NOT NULL DEFAULT FALSE,
+	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+	updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_notifications_firebase_uid
+	ON public.app_notifications (firebase_uid, is_read, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_app_notifications_user_id
+	ON public.app_notifications (user_id, is_read, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- notifications (legacy / Supabase compatibility)
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.notifications (
 	notification_id BIGSERIAL PRIMARY KEY,
