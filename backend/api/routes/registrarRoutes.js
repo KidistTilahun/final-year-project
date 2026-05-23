@@ -1716,7 +1716,7 @@ router.post('/students/:id/withdrawal/finance-approve', async (req, res) => {
     // Notify registrar(s) and admin
     try {
       await sendRoleNotification(
-        ['REGISTRAR', 'ADMIN'],
+        ['registrar', 'admin'],
         'Withdrawal Ready for Processing',
         `Student ${student.full_name || ''} has been finance-approved for withdrawal. Please finalize.`,
         { type: 'WITHDRAWAL_READY_FOR_REGISTRAR', studentId: String(studentId) }
@@ -1736,7 +1736,7 @@ router.post('/students/:id/withdrawal/finance-approve', async (req, res) => {
 });
 
 // POST /api/registrar/students/:id/withdrawal/notify-payment
-// Finance sends a payment reminder to the student
+// Finance calculates settlement and notifies the student what they must pay
 router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
   try {
     const studentId = Number(req.params.id);
@@ -1744,16 +1744,36 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
       return res.status(400).json({ error: 'Invalid student id' });
     }
 
-    // Get student name and current balance
+    const studentCols = await getAvailableColumns('students', [
+      'full_name',
+      'withdrawal_status',
+      'final_statement_issued_at',
+      'updated_at',
+    ]);
+
+    const settlement = await calculateFinalWithdrawalSettlement(studentId);
+    const balance = Number(settlement.finalBalance || 0);
+
+    if (studentCols.has('withdrawal_status')) {
+      const statusParts = ["withdrawal_status = 'final_statement_issued'"];
+      if (studentCols.has('final_statement_issued_at')) {
+        statusParts.push('final_statement_issued_at = NOW()');
+      }
+      if (studentCols.has('updated_at')) {
+        statusParts.push('updated_at = NOW()');
+      }
+      await pool.query(
+        `UPDATE public.students SET ${statusParts.join(', ')} WHERE student_id = $1`,
+        [studentId]
+      );
+    }
+
     const studentRes = await pool.query(
       `SELECT
-         ${(await getAvailableColumns('students', ['full_name'])).has('full_name') ? 's.full_name' : 'u.full_name'} AS full_name,
-         dr.current_balance
+         ${studentCols.has('full_name') ? 's.full_name' : 'u.full_name'} AS full_name
        FROM public.students s
        LEFT JOIN public.users u ON s.user_id = u.user_id
-       LEFT JOIN public.debt_records dr ON dr.student_id = s.student_id
        WHERE s.student_id = $1
-       ORDER BY dr.debt_id DESC
        LIMIT 1`,
       [studentId]
     );
@@ -1762,7 +1782,6 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
       return res.status(404).json({ error: 'Student not found' });
     }
 
-    const balance = Number(studentRes.rows[0].current_balance || 0);
     const name = studentRes.rows[0].full_name || 'Student';
 
     // Look up the student's user_id
@@ -1785,21 +1804,23 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
 
     await sendPaymentNotification(
       userRes.rows[0].user_id,
-      'Payment Required for Withdrawal',
+      balance > 0 ? 'Withdrawal settlement issued' : 'Withdrawal settlement complete',
       balance > 0
-        ? `Your withdrawal has been reviewed. Please pay your outstanding balance of ${balanceFormatted} to proceed with your withdrawal.`
-        : 'Your withdrawal has been reviewed by finance. Please check your account status.',
+        ? `Your final cost-sharing for withdrawal is ${balanceFormatted}. Pay this amount before finance can approve your withdrawal.`
+        : 'Your withdrawal settlement is fully paid. Finance will complete your withdrawal review shortly.',
       {
-        type: 'WITHDRAWAL_PAYMENT_REMINDER',
+        type: balance > 0 ? 'WITHDRAWAL_PAYMENT_REMINDER' : 'WITHDRAWAL_SETTLEMENT_ZERO',
         studentId: String(studentId),
         outstandingBalance: String(balance),
+        settlementSource: String(settlement.source || 'prorated'),
       }
     );
 
     res.json({
       success: true,
-      message: `Payment reminder sent to ${name}`,
+      message: `Settlement notification sent to ${name}`,
       outstandingBalance: balance,
+      settlement,
     });
   } catch (error) {
     console.error('Withdrawal payment notification error:', error);
@@ -1808,3 +1829,4 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.calculateFinalWithdrawalSettlement = calculateFinalWithdrawalSettlement;

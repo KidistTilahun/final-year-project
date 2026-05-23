@@ -32,7 +32,7 @@ export function useNotifications() {
   return context
 }
 
-const POLLING_INTERVAL = 30000 // 30 seconds
+const POLLING_INTERVAL = 15000 // keep admin UI in sync with mobile (same API)
 
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, profileReady } = useAuth()
@@ -57,7 +57,20 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (user && profileReady) {
       fetchNotifications()
       const interval = setInterval(fetchNotifications, POLLING_INTERVAL)
-      return () => clearInterval(interval)
+
+      const onVisible = () => {
+        if (document.visibilityState === 'visible') {
+          fetchNotifications()
+        }
+      }
+      document.addEventListener('visibilitychange', onVisible)
+      window.addEventListener('focus', fetchNotifications)
+
+      return () => {
+        clearInterval(interval)
+        document.removeEventListener('visibilitychange', onVisible)
+        window.removeEventListener('focus', fetchNotifications)
+      }
     } else {
       setNotifications([])
       setUnreadCount(0)

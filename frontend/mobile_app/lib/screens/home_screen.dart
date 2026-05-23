@@ -11,6 +11,7 @@ import '../utils/cost_statement_pdf.dart';
 import '../utils/clearance_certificate_pdf.dart';
 import 'account_screen.dart';
 import 'more_screen.dart';
+import 'profile_screen.dart';
 import '../widgets/offline_status_widget.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -1227,10 +1228,30 @@ class _HomeScreenState extends State<HomeScreen> {
           if (_selectedIndex == 0 || _selectedIndex == 1)
             IconButton(
               icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh',
               onPressed: _selectedIndex == 0
                   ? _loadDebtBalance
                   : _loadStudentStatement,
             ),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: IconButton(
+              tooltip: 'Profile',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const ProfileScreen(),
+                  ),
+                );
+              },
+              icon: CircleAvatar(
+                radius: 18,
+                backgroundColor: Colors.white.withValues(alpha: 0.25),
+                child: const Icon(Icons.person, size: 22),
+              ),
+            ),
+          ),
         ],
       ),
       floatingActionButton: _selectedIndex == 0 && !_isWithdrawalCompleted

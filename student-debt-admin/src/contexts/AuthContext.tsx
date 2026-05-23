@@ -73,6 +73,31 @@ async function fetchUserProfile(idToken: string): Promise<UserProfile> {
   return response.data.user
 }
 
+/** Best-effort FCM registration so staff see the same push + in-app feed as mobile. */
+async function registerWebFcmToken(firebaseUser: User) {
+  try {
+    const { getMessaging, getToken, isSupported } = await import('firebase/messaging')
+    const supported = await isSupported()
+    if (!supported) return
+
+    const messaging = getMessaging()
+    const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined
+    if (!vapidKey) return
+
+    const fcmToken = await getToken(messaging, { vapidKey })
+    if (!fcmToken) return
+
+    const idToken = await firebaseUser.getIdToken()
+    await api.post(
+      '/api/user/fcm-token',
+      { fcmToken },
+      { headers: { Authorization: `Bearer ${idToken}` } }
+    )
+  } catch {
+    // In-app polling still delivers notifications when push is unavailable.
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
@@ -137,6 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setDepartment(currentProfile?.department || null)
           setIsAdmin(resolvedRole !== 'student')
           setProfileReady(true)
+          void registerWebFcmToken(currentUser)
         } catch (error) {
           const message =
             (error as { response?: { data?: { error?: string } } })?.response?.data?.error

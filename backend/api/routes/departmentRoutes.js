@@ -379,7 +379,7 @@ router.post('/students/:id/withdrawal/approve', async (req, res) => {
             ? result.rows[0].full_name
             : `Student #${studentId}`;
         await sendRoleNotification(
-          ['FINANCE', 'FINANCE_OFFICER', 'ADMIN'],
+          ['finance', 'admin'],
           'Withdrawal Ready for Finance Review',
           `${studentName} was academically approved for withdrawal. Please calculate final cost sharing and notify the student.`,
           { type: 'finance_review_needed', student_id: String(studentId) }

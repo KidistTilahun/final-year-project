@@ -364,7 +364,7 @@ exports.recordPayment = async (req, res) => {
 
     // Notify Finance and Admin
     await sendRoleNotification(
-      ['FINANCE_OFFICER', 'ADMIN'],
+      ['finance', 'admin'],
       'New Payment Needs Review',
       `A ${paymentMethod} payment of ETB ${normalizedAmount} was submitted and is pending verification.`,
       {

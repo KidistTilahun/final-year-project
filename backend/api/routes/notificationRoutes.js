@@ -30,6 +30,29 @@ function rejectClientFirebaseUid(req, res) {
   return false;
 }
 
+/** Match notifications stored under any firebase_uid linked to this login. */
+async function resolveNotificationUids(req) {
+  const primaryUid = req.auth?.uid;
+  const email = req.auth?.email ? String(req.auth.email).trim().toLowerCase() : null;
+
+  if (!primaryUid) return [];
+
+  const result = await pool.query(
+    `SELECT DISTINCT firebase_uid
+     FROM public.users
+     WHERE firebase_uid IS NOT NULL
+       AND TRIM(firebase_uid) <> ''
+       AND (
+         firebase_uid = $1
+         OR ($2::text IS NOT NULL AND LOWER(email) = $2)
+       )`,
+    [primaryUid, email]
+  );
+
+  const uids = result.rows.map((row) => row.firebase_uid).filter(Boolean);
+  return uids.length > 0 ? uids : [primaryUid];
+}
+
 // Get unread notification count for the logged-in user
 router.get('/unread-count', async (req, res) => {
   try {
@@ -39,9 +62,11 @@ router.get('/unread-count', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
+    const uids = await resolveNotificationUids(req);
     const count = await pool.query(
-      `SELECT COUNT(*) FROM public.${NOTIFICATIONS_TABLE} WHERE firebase_uid = $1 AND is_read = false`,
-      [firebaseUid]
+      `SELECT COUNT(*) FROM public.${NOTIFICATIONS_TABLE}
+       WHERE firebase_uid = ANY($1::text[]) AND is_read = false`,
+      [uids]
     );
     res.json({ count: parseInt(count.rows[0].count, 10) });
   } catch (err) {
@@ -58,13 +83,14 @@ router.get('/', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
+    const uids = await resolveNotificationUids(req);
 
     const result = await pool.query(
       `SELECT notification_id, firebase_uid, title, body, data, is_read, created_at, updated_at
        FROM public.${NOTIFICATIONS_TABLE}
-       WHERE firebase_uid = $1
+       WHERE firebase_uid = ANY($1::text[])
        ORDER BY created_at DESC`,
-      [firebaseUid]
+      [uids]
     );
 
     const unreadCount = result.rows.filter((row) => !row.is_read).length;
@@ -92,12 +118,13 @@ router.patch('/read-all', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
+    const uids = await resolveNotificationUids(req);
 
     await pool.query(
       `UPDATE public.${NOTIFICATIONS_TABLE}
        SET is_read = TRUE, updated_at = NOW()
-       WHERE firebase_uid = $1 AND is_read = FALSE`,
-      [firebaseUid]
+       WHERE firebase_uid = ANY($1::text[]) AND is_read = FALSE`,
+      [uids]
     );
 
     res.json({ success: true, message: 'All notifications marked as read' });
@@ -117,13 +144,14 @@ router.patch('/:notificationId/read', async (req, res) => {
     const { notificationId } = req.params;
 
     await ensureNotificationsTable();
+    const uids = await resolveNotificationUids(req);
 
     const result = await pool.query(
       `UPDATE public.${NOTIFICATIONS_TABLE}
        SET is_read = TRUE, updated_at = NOW()
-       WHERE notification_id = $1 AND firebase_uid = $2
+       WHERE notification_id = $1 AND firebase_uid = ANY($2::text[])
        RETURNING notification_id`,
-      [notificationId, firebaseUid]
+      [notificationId, uids]
     );
 
     if (result.rows.length === 0) {
@@ -147,12 +175,13 @@ router.delete('/:notificationId', async (req, res) => {
     const { notificationId } = req.params;
 
     await ensureNotificationsTable();
+    const uids = await resolveNotificationUids(req);
 
     const result = await pool.query(
       `DELETE FROM public.${NOTIFICATIONS_TABLE}
-       WHERE notification_id = $1 AND firebase_uid = $2
+       WHERE notification_id = $1 AND firebase_uid = ANY($2::text[])
        RETURNING notification_id`,
-      [notificationId, firebaseUid]
+      [notificationId, uids]
     );
 
     if (result.rows.length === 0) {
@@ -174,10 +203,11 @@ router.delete('/', async (req, res) => {
     if (!firebaseUid) return;
 
     await ensureNotificationsTable();
+    const uids = await resolveNotificationUids(req);
 
     await pool.query(
-      `DELETE FROM public.${NOTIFICATIONS_TABLE} WHERE firebase_uid = $1`,
-      [firebaseUid]
+      `DELETE FROM public.${NOTIFICATIONS_TABLE} WHERE firebase_uid = ANY($1::text[])`,
+      [uids]
     );
 
     res.json({ success: true, message: 'Notifications cleared' });
