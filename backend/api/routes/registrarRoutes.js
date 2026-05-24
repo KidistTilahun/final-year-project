@@ -1870,10 +1870,18 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
     );
 
     if (!delivery?.stored) {
+      const reason = delivery?.reason || 'unknown';
+      console.error('Withdrawal notify-payment delivery failed:', {
+        studentId,
+        userId: userRes.rows[0].user_id,
+        reason,
+        code: delivery?.code,
+      });
       return res.status(500).json({
-        error: delivery?.reason === 'user_not_found'
+        error: reason === 'user_not_found'
           ? 'Student user account could not receive notifications'
           : 'Failed to store notification for student',
+        detail: reason,
         settlement,
         outstandingBalance: balance,
       });

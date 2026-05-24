@@ -1,5 +1,6 @@
 const admin = require('../config/firebaseAdmin');
 const pool = require('../config/db');
+const { RAW_TABLES } = require('../config/db');
 const { normalizeRole } = require('./roles');
 
 let notificationsTableReady = false;
@@ -39,9 +40,38 @@ function expandRolesForDbQuery(roles) {
   return [...expanded];
 }
 
+async function resolvePhysicalTable(logicalName) {
+  const raw = RAW_TABLES?.[logicalName];
+  if (!raw) return logicalName;
+
+  const result = await pool.query(
+    `SELECT c.relkind
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relname = $1`,
+    [logicalName]
+  );
+
+  return result.rows[0]?.relkind === 'v' ? raw : logicalName;
+}
+
+/** Non-null firebase_uid for DB rows that still enforce NOT NULL on firebase_uid. */
+function effectiveFirebaseUid(firebaseUid, userId) {
+  const trimmed = String(firebaseUid || '').trim();
+  if (trimmed) return trimmed;
+  if (userId) return `local:${userId}`;
+  return null;
+}
+
+function isRealFirebaseUid(uid) {
+  const s = String(uid || '').trim();
+  return s.length > 0 && !s.startsWith('local');
+}
+
 async function ensureUsersFcmTokenColumn() {
   if (usersFcmColumnReady) return;
-  await pool.query(`ALTER TABLE public.users ADD COLUMN IF NOT EXISTS fcm_token TEXT`);
+  const usersTable = await resolvePhysicalTable('users');
+  await pool.query(`ALTER TABLE public.${usersTable} ADD COLUMN IF NOT EXISTS fcm_token TEXT`);
   usersFcmColumnReady = true;
 }
 
@@ -152,16 +182,17 @@ async function migrateLegacyUserIdNotifications() {
 }
 
 async function resolveFirebaseUidForUser(row) {
-  if (row.firebase_uid && !String(row.firebase_uid).startsWith('local-')) {
-    return row.firebase_uid;
+  if (isRealFirebaseUid(row.firebase_uid)) {
+    return String(row.firebase_uid).trim();
   }
 
   if (row.email && admin?.apps?.length > 0) {
     try {
       const firebaseUser = await admin.auth().getUserByEmail(row.email);
       if (firebaseUser?.uid) {
+        const usersTable = await resolvePhysicalTable('users');
         await pool.query(
-          'UPDATE public.users SET firebase_uid = $1 WHERE user_id = $2',
+          `UPDATE public.${usersTable} SET firebase_uid = $1 WHERE user_id = $2`,
           [firebaseUser.uid, row.user_id]
         );
         return firebaseUser.uid;
@@ -171,16 +202,27 @@ async function resolveFirebaseUidForUser(row) {
     }
   }
 
-  return row.firebase_uid || null;
+  return effectiveFirebaseUid(row.firebase_uid, row.user_id);
 }
 
 async function getRecipientFromDatabase(userId) {
   await ensureUsersFcmTokenColumn();
 
-  const result = await pool.query(
-    'SELECT user_id, firebase_uid, fcm_token, email FROM public.users WHERE user_id = $1 LIMIT 1',
+  const usersTable = await resolvePhysicalTable('users');
+  let result = await pool.query(
+    `SELECT user_id, firebase_uid, fcm_token, email
+     FROM public.${usersTable}
+     WHERE user_id = $1
+     LIMIT 1`,
     [userId]
   );
+
+  if (result.rows.length === 0 && usersTable !== 'users') {
+    result = await pool.query(
+      'SELECT user_id, firebase_uid, fcm_token, email FROM public.users WHERE user_id = $1 LIMIT 1',
+      [userId]
+    );
+  }
 
   if (result.rows.length === 0) return null;
 
@@ -195,10 +237,9 @@ async function getRecipientFromDatabase(userId) {
   };
 }
 
-async function storeNotification({ firebaseUid, userId, title, body, data = {} }) {
-  await ensureNotificationsTable();
-
-  if (!firebaseUid && !userId) {
+async function insertNotificationRow({ firebaseUid, userId, title, body, data }) {
+  const uid = effectiveFirebaseUid(firebaseUid, userId);
+  if (!uid && !userId) {
     throw new Error('firebase_uid or user_id is required to store a notification');
   }
 
@@ -208,20 +249,44 @@ async function storeNotification({ firebaseUid, userId, title, body, data = {} }
     await pool.query(
       `INSERT INTO public.${NOTIFICATIONS_TABLE} (firebase_uid, user_id, title, body, data)
        VALUES ($1, $2, $3, $4, $5::jsonb)`,
-      [firebaseUid || null, userId || null, title, body, JSON.stringify(data)]
+      [uid, userId || null, title, body, JSON.stringify(data)]
     );
     return;
   }
 
-  if (!firebaseUid) {
+  if (!uid) {
     throw new Error('firebase_uid is required (user_id column not available)');
   }
 
   await pool.query(
     `INSERT INTO public.${NOTIFICATIONS_TABLE} (firebase_uid, title, body, data)
      VALUES ($1, $2, $3, $4::jsonb)`,
-    [firebaseUid, title, body, JSON.stringify(data)]
+    [uid, title, body, JSON.stringify(data)]
   );
+}
+
+async function storeNotification({ firebaseUid, userId, title, body, data = {} }) {
+  await ensureNotificationsTable();
+
+  try {
+    await insertNotificationRow({ firebaseUid, userId, title, body, data });
+  } catch (error) {
+    const msg = error?.message || '';
+    if (/null value in column "firebase_uid"|firebase_uid.*not-null/i.test(msg)) {
+      await pool.query(
+        `ALTER TABLE public.${NOTIFICATIONS_TABLE} ALTER COLUMN firebase_uid DROP NOT NULL`
+      ).catch(() => {});
+      await insertNotificationRow({
+        firebaseUid: effectiveFirebaseUid(firebaseUid, userId),
+        userId,
+        title,
+        body,
+        data,
+      });
+      return;
+    }
+    throw error;
+  }
 }
 
 async function sendPushIfPossible(fcmToken, title, body, data = {}) {
@@ -249,7 +314,7 @@ async function sendPaymentNotification(userId, title, body, data = {}) {
     }
 
     await storeNotification({
-      firebaseUid: recipient.firebase_uid,
+      firebaseUid: effectiveFirebaseUid(recipient.firebase_uid, recipient.user_id),
       userId: recipient.user_id,
       title,
       body,
@@ -264,8 +329,16 @@ async function sendPaymentNotification(userId, title, body, data = {}) {
 
     return { stored: true, userId: recipient.user_id };
   } catch (error) {
-    console.error('Error sending notification to user', userId, error.message);
-    return { stored: false, reason: error.message };
+    console.error('Error sending notification to user', userId, {
+      message: error.message,
+      code: error.code,
+      detail: error.detail,
+    });
+    return {
+      stored: false,
+      reason: error.detail || error.message,
+      code: error.code || null,
+    };
   }
 }
 
@@ -342,9 +415,11 @@ async function resolveRecipientScope(authUid, email, userId) {
   );
 
   for (const row of result.rows) {
-    if (row.firebase_uid) uids.add(row.firebase_uid);
+    const uid = effectiveFirebaseUid(row.firebase_uid, row.user_id);
+    if (uid) uids.add(uid);
     if (row.user_id) userIds.add(row.user_id);
   }
+  if (authUid) uids.add(authUid);
 
   return {
     firebaseUids: [...uids],
