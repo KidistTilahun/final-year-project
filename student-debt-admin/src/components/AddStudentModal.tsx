@@ -17,7 +17,7 @@ import {
   Tooltip,
 } from '@mui/material';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
+import CheckCircleOutlinedIcon from '@mui/icons-material/CheckCircleOutlined';
 import api from '../services/api';
 import { DEPARTMENTS } from '../constants/departments';
 
@@ -147,7 +147,7 @@ export default function AddStudentModal({ open, onClose, onStudentAdded }: AddSt
     return (
       <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
         <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <CheckCircleOutlineIcon color="success" />
+          <CheckCircleOutlinedIcon color="success" />
           Student Created Successfully
         </DialogTitle>
         <DialogContent>

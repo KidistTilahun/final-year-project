@@ -16,7 +16,7 @@ import {
 import {
   AccountBalance as AccountBalanceIcon,
   ClearAll as ClearAllIcon,
-  DeleteOutline as DeleteIcon,
+  DeleteOutlined as DeleteIcon,
   DoneAll as DoneAllIcon,
   ExitToApp as ExitToAppIcon,
   NotificationsNone as NotificationsNoneIcon,
