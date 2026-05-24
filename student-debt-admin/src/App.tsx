@@ -24,6 +24,7 @@ import WithdrawalApprovalDashboard from './components/WithdrawalApprovalDashboar
 import FinanceReportsDashboard from './components/FinanceReportsDashboard'
 import ApiErrorToast from './components/ApiErrorToast'
 import Profile from './components/Profile'
+import NotificationsPage from './pages/NotificationsPage'
 
 function AppRoutes() {
   const { loading, profileLoading, profileReady, user, role } = useAuth()
@@ -215,6 +216,14 @@ function AppRoutes() {
           element={
             <ProtectedRoute>
               <Profile />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="notifications"
+          element={
+            <ProtectedRoute>
+              <NotificationsPage />
             </ProtectedRoute>
           }
         />

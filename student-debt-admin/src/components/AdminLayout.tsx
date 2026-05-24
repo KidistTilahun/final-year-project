@@ -31,6 +31,7 @@ import {
   History as HistoryIcon,
   ManageAccounts as ManageAccountsIcon,
   ExitToApp as ExitToAppIcon,
+  NotificationsNone as NotificationsNoneIcon,
   ExpandLess,
   ExpandMore,
 } from '@mui/icons-material'
@@ -57,23 +58,34 @@ interface NavGroupItem {
 
 type NavItem = NavLinkItem | NavGroupItem
 
+const activityNavItem: NavLinkItem = {
+  type: 'link',
+  label: 'My Activity',
+  to: '/notifications',
+  icon: <NotificationsNoneIcon />,
+}
+
+function withActivityNav(items: NavItem[]): NavItem[] {
+  return [...items, activityNavItem]
+}
+
 function buildNavItems(role: string): NavItem[] {
   if (role === 'registrar') {
-    return [
+    return withActivityNav([
       { type: 'link', label: 'Student Clearance & Status', to: '/registrar', icon: <AccountBalanceIcon /> },
       { type: 'link', label: 'Graduate Management', to: '/graduates', icon: <SchoolIcon /> },
-    ]
+    ])
   }
 
   if (role === 'department_head') {
-    return [
+    return withActivityNav([
       { type: 'link', label: 'Department Dashboard', to: '/department', icon: <ApartmentIcon /> },
       { type: 'link', label: 'Cost Configuration', to: '/cost-config', icon: <ReceiptLongIcon /> },
-    ]
+    ])
   }
 
   if (role === 'finance') {
-    return [
+    return withActivityNav([
       { type: 'link', label: 'Dashboard', to: '/', icon: <DashboardIcon /> },
       {
         type: 'group',
@@ -106,10 +118,10 @@ function buildNavItems(role: string): NavItem[] {
           { label: 'Finance Reports', to: '/finance-reports', icon: <DescriptionIcon /> },
         ],
       },
-    ]
+    ])
   }
 
-  return [
+  return withActivityNav([
     { type: 'link', label: 'Dashboard', to: '/', icon: <DashboardIcon /> },
     {
       type: 'group',
@@ -132,7 +144,7 @@ function buildNavItems(role: string): NavItem[] {
         { label: 'System Logs', to: '/system-logs', icon: <HistoryIcon /> },
       ],
     },
-  ]
+  ])
 }
 
 function getRoleLabel(role: string) {

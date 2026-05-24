@@ -136,7 +136,7 @@ export default function CostManagement() {
               <Box sx={{ px: 3, pt: 3, pb: 1 }}>
                 <Typography variant="h6">Academic Year {academicYear}</Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Verify campus and program-specific amounts before they are used in cost calculations.
+                  Verify campus and department-specific amounts before they are used in cost calculations.
                 </Typography>
               </Box>
               <TableContainer>
@@ -144,7 +144,7 @@ export default function CostManagement() {
                   <TableHead>
                     <TableRow>
                       <TableCell>Campus</TableCell>
-                      <TableCell>Program Type</TableCell>
+                      <TableCell>Department</TableCell>
                       <TableCell>Tuition Share @ 15%</TableCell>
                       <TableCell>Boarding</TableCell>
                       <TableCell>Food / Month</TableCell>

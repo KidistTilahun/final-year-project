@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { sendPaymentNotification, sendRoleNotification } = require('../utils/notifications');
 const { getColumns } = require('../utils/schemaCache');
+const { fetchDepartmentCostConfig } = require('../utils/costSharingConfig');
 const { roundMoney, safeBalance, MAX_MONEY_ETB } = require('../utils/money');
 
 const router = express.Router();
@@ -52,23 +53,6 @@ async function calculateFinalWithdrawalSettlement(studentId) {
     'tuition_share_percent',
     'payment_model',
   ]);
-  const semesterCols = await getAvailableColumns('semester_amounts', [
-    'academic_year',
-    'campus',
-    'program_type',
-    'tuition_cost_per_year',
-    'boarding_cost_per_year',
-    'food_cost_per_month',
-    'effective_from',
-  ]);
-  const costShareCols = await getAvailableColumns('cost_shares', [
-    'program',
-    'academic_year',
-    'campus',
-    'tuition_cost_per_year',
-    'boarding_cost_per_year',
-    'food_cost_per_month',
-  ]);
   const debtCols = await getAvailableColumns('debt_records', [
     'debt_id',
     'student_id',
@@ -91,12 +75,17 @@ async function calculateFinalWithdrawalSettlement(studentId) {
     `SELECT
        s.student_id,
        ${studentCols.has('campus') ? 's.campus' : "'Main Campus'::text"} AS campus,
-       ${studentCols.has('department') ? 's.department' : "''::text"} AS department,
+       ${studentCols.has('department') ? 'COALESCE(c.program, s.department)' : 'c.program'} AS department,
        ${enrollmentDateExpr} AS enrollment_date,
        ${studentCols.has('tuition_share_percent') ? 's.tuition_share_percent' : '15.00::numeric'} AS tuition_share_percent,
-       ${studentCols.has('payment_model') ? "COALESCE(s.payment_model, 'post_graduation')" : "'post_graduation'::text"} AS payment_model
+       ${studentCols.has('payment_model') ? "COALESCE(s.payment_model, 'post_graduation')" : "'post_graduation'::text"} AS payment_model,
+       c.academic_year
      FROM public.students s
+     LEFT JOIN public.contracts c
+       ON c.student_id = s.student_id
+      AND (c.is_active = true OR c.is_active IS NULL)
      WHERE s.student_id = $1
+     ORDER BY c.contract_id DESC NULLS LAST
      LIMIT 1`,
     [studentId]
   );
@@ -132,55 +121,23 @@ async function calculateFinalWithdrawalSettlement(studentId) {
   let tuitionCostPerYear = 0;
   let boardingCostPerYear = 0;
   let foodCostPerMonth = 0;
-  let selectedAcademicYear = null;
+  let selectedAcademicYear = student.academic_year || null;
 
-  const hasSemesterTable = (
-    await pool.query(`SELECT to_regclass('public.semester_amounts') AS table_name`)
-  ).rows[0]?.table_name;
+  const resolved = await fetchDepartmentCostConfig(pool, {
+    department: student.department,
+    campus: student.campus,
+    academicYear: student.academic_year,
+  });
 
-  if (hasSemesterTable && semesterCols.has('tuition_cost_per_year') && semesterCols.has('boarding_cost_per_year')) {
-    const semesterResult = await pool.query(
-      `SELECT
-         ${semesterCols.has('academic_year') ? 'academic_year' : "NULL::text AS academic_year"},
-         tuition_cost_per_year,
-         boarding_cost_per_year,
-         ${semesterCols.has('food_cost_per_month') ? 'food_cost_per_month' : '0::numeric AS food_cost_per_month'}
-       FROM public.semester_amounts
-       WHERE LOWER(COALESCE(campus, 'main campus')) = LOWER($1)
-       ORDER BY ${semesterCols.has('effective_from') ? 'effective_from DESC,' : ''} id DESC
-       LIMIT 1`,
-      [student.campus || 'Main Campus']
+  if (resolved.config) {
+    tuitionCostPerYear = resolved.config.tuitionCostPerYear;
+    boardingCostPerYear = resolved.config.boardingCostPerYear;
+    foodCostPerMonth = resolved.config.foodCostPerMonth;
+    selectedAcademicYear = resolved.config.academicYear || selectedAcademicYear;
+  } else if (student.department) {
+    throw new Error(
+      `No cost-sharing configuration for department "${student.department}" (${student.academic_year || 'no academic year'})`
     );
-
-    if (semesterResult.rows.length > 0) {
-      tuitionCostPerYear = Number(semesterResult.rows[0].tuition_cost_per_year || 0);
-      boardingCostPerYear = Number(semesterResult.rows[0].boarding_cost_per_year || 0);
-      foodCostPerMonth = Number(semesterResult.rows[0].food_cost_per_month || 0);
-      selectedAcademicYear = semesterResult.rows[0].academic_year || null;
-    }
-  }
-
-  if (tuitionCostPerYear <= 0 && costShareCols.has('tuition_cost_per_year') && costShareCols.has('boarding_cost_per_year')) {
-    const costShareRes = await pool.query(
-      `SELECT
-         ${costShareCols.has('academic_year') ? 'academic_year' : "NULL::text AS academic_year"},
-         tuition_cost_per_year,
-         boarding_cost_per_year,
-         ${costShareCols.has('food_cost_per_month') ? 'food_cost_per_month' : '0::numeric AS food_cost_per_month'}
-       FROM public.cost_shares
-       WHERE LOWER(COALESCE(program, '')) = LOWER($1)
-         AND LOWER(COALESCE(${costShareCols.has('campus') ? 'campus' : "'Main Campus'"}, 'main campus')) = LOWER($2)
-       ORDER BY academic_year DESC NULLS LAST
-       LIMIT 1`,
-      [student.department || '', student.campus || 'Main Campus']
-    );
-
-    if (costShareRes.rows.length > 0) {
-      tuitionCostPerYear = Number(costShareRes.rows[0].tuition_cost_per_year || 0);
-      boardingCostPerYear = Number(costShareRes.rows[0].boarding_cost_per_year || 0);
-      foodCostPerMonth = Number(costShareRes.rows[0].food_cost_per_month || 0);
-      selectedAcademicYear = selectedAcademicYear || costShareRes.rows[0].academic_year || null;
-    }
   }
 
   const tuitionSharePercent = Number(student.tuition_share_percent || 15);
@@ -1443,31 +1400,34 @@ router.get('/students/:id/financial-statement', async (req, res) => {
     );
     const payments = paymentsRes.rows;
 
-    // Fetch cost breakdown from semester_amounts or cost_shares
+    // Fetch cost breakdown from department cost-sharing configuration
     let tuitionCostPerYear = 0;
     let boardingCostPerYear = 0;
     let foodCostPerMonth = 0;
     let academicYear = debt?.academic_year || null;
     const tuitionSharePercent = Number(student.tuition_share_percent || 15);
 
-    const hasSemesterTable = (
-      await pool.query(`SELECT to_regclass('public.semester_amounts') AS t`)
-    ).rows[0]?.t;
+    const contractRes = await pool.query(
+      `SELECT c.academic_year
+       FROM public.contracts c
+       WHERE c.student_id = $1
+       ORDER BY c.contract_id DESC
+       LIMIT 1`,
+      [studentId]
+    );
+    academicYear = academicYear || contractRes.rows[0]?.academic_year || null;
 
-    if (hasSemesterTable) {
-      const semRes = await pool.query(
-        `SELECT tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month, academic_year
-         FROM public.semester_amounts
-         WHERE LOWER(COALESCE(campus,'main campus')) = LOWER($1)
-         ORDER BY effective_from DESC NULLS LAST, id DESC LIMIT 1`,
-        [student.campus || 'Main Campus']
-      );
-      if (semRes.rows.length > 0) {
-        tuitionCostPerYear = Number(semRes.rows[0].tuition_cost_per_year || 0);
-        boardingCostPerYear = Number(semRes.rows[0].boarding_cost_per_year || 0);
-        foodCostPerMonth = Number(semRes.rows[0].food_cost_per_month || 0);
-        academicYear = academicYear || semRes.rows[0].academic_year;
-      }
+    const resolved = await fetchDepartmentCostConfig(pool, {
+      department: student.department,
+      campus: student.campus,
+      academicYear,
+    });
+
+    if (resolved.config) {
+      tuitionCostPerYear = resolved.config.tuitionCostPerYear;
+      boardingCostPerYear = resolved.config.boardingCostPerYear;
+      foodCostPerMonth = resolved.config.foodCostPerMonth;
+      academicYear = resolved.config.academicYear || academicYear;
     }
 
     const tuitionShare = tuitionCostPerYear * (tuitionSharePercent / 100);

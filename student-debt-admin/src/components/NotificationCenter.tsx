@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Badge,
   Box,
@@ -22,29 +23,11 @@ import {
   DoneAll as DoneAllIcon,
   ClearAll as ClearAllIcon,
 } from '@mui/icons-material'
-import { useNotifications, Notification } from '../contexts/NotificationContext'
-
-/**
- * Native "time ago" formatter using Intl.RelativeTimeFormat
- */
-function formatTimeAgo(dateInput: string | Date): string {
-  const date = typeof dateInput === 'string' ? new Date(dateInput) : dateInput
-  const seconds = Math.floor((new Date().getTime() - date.getTime()) / 1000)
-
-  let interval = seconds / 31536000
-  if (interval > 1) return Math.floor(interval) + ' years ago'
-  interval = seconds / 2592000
-  if (interval > 1) return Math.floor(interval) + ' months ago'
-  interval = seconds / 86400
-  if (interval > 1) return Math.floor(interval) + ' days ago'
-  interval = seconds / 3600
-  if (interval > 1) return Math.floor(interval) + ' hours ago'
-  interval = seconds / 60
-  if (interval > 1) return Math.floor(interval) + ' minutes ago'
-  return 'just now'
-}
+import { useNotifications } from '../contexts/NotificationContext'
+import { formatTimeAgo } from '../utils/notificationActivity'
 
 export default function NotificationCenter() {
+  const navigate = useNavigate()
   const { notifications, unreadCount, markAsRead, markAllAsRead, deleteNotification, clearAll } = useNotifications()
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null)
   const open = Boolean(anchorEl)
@@ -180,7 +163,19 @@ export default function NotificationCenter() {
           </List>
         )}
 
-        <Box sx={{ p: 1, textAlign: 'center' }}>
+        <Box sx={{ p: 1, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+          <Button
+            fullWidth
+            size="small"
+            variant="text"
+            onClick={() => {
+              handleClose()
+              navigate('/notifications')
+            }}
+            sx={{ textTransform: 'none', fontWeight: 700, color: '#2563eb' }}
+          >
+            View all activity
+          </Button>
           {notifications.length > 0 && (
             <Button
               fullWidth

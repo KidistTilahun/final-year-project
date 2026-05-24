@@ -42,6 +42,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const fetchNotifications = useCallback(async () => {
     if (!user || !profileReady) return
+    setLoading(true)
     try {
       const response = await api.get<{ success: boolean; notifications: Notification[]; unreadCount: number }>('/api/notifications')
       if (response.data.success) {
@@ -50,6 +51,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
     } catch (error) {
       console.error('Failed to fetch notifications:', error)
+    } finally {
+      setLoading(false)
     }
   }, [user, profileReady])
 

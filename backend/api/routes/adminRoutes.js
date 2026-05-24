@@ -130,20 +130,12 @@ function normalizePaymentModel(value) {
   return 'post_graduation';
 }
 
-function normalizeCampus(value) {
-  const raw = String(value || '').trim();
-  return raw || 'Main Campus';
-}
-
-function inferProgramType(value) {
-  const normalized = String(value || '').trim().toLowerCase();
-
-  if (normalized.includes('engineering')) return 'Engineering';
-  if (normalized.includes('computer') || normalized.includes('software')) return 'Computer Science';
-  if (normalized.includes('health') || normalized.includes('medicine')) return 'Health Sciences';
-
-  return 'Social Sciences';
-}
+const {
+  normalizeCampus,
+  resolveDepartmentCostConfig,
+  calculateAnnualStudentDebt,
+  FOOD_MONTHS_PER_YEAR,
+} = require('../utils/costSharingConfig');
 
 function normalizeAdminRole(role) {
   const normalized = String(role || '').trim().toLowerCase();
@@ -2231,8 +2223,6 @@ router.get('/analytics/debt-overview', async (req, res) => {
 router.post('/debt/reconcile', async (req, res) => {
   let client;
   try {
-    const FOOD_MONTHS_PER_YEAR = 10;
-
     client = await pool.connect();
     await client.query('BEGIN');
 
@@ -2380,46 +2370,27 @@ router.post('/debt/reconcile', async (req, res) => {
       const campus = normalizeCampus(row.campus);
       const tuitionSharePercent = Number(row.tuition_share_percent);
 
-      const programType = inferProgramType(row.program || row.department);
+      const department = String(row.department || row.program || '').trim();
+      const resolved = resolveDepartmentCostConfig({
+        department,
+        campus,
+        academicYear,
+        semesterAmountRows,
+        costShareRows,
+      });
 
-      const semesterConfig = semesterAmountRows.find((config) =>
-        String(config.academic_year || '').trim().toLowerCase() === academicYear.toLowerCase()
-        && String(config.campus || '').trim().toLowerCase() === campus.toLowerCase()
-        && String(config.program_type || '').trim().toLowerCase() === programType.toLowerCase()
-      )
-      || semesterAmountRows.find((config) =>
-        String(config.academic_year || '').trim().toLowerCase() === academicYear.toLowerCase()
-        && String(config.program_type || '').trim().toLowerCase() === programType.toLowerCase()
-      )
-      || semesterAmountRows.find((config) =>
-        String(config.academic_year || '').trim().toLowerCase() === academicYear.toLowerCase()
-      );
-
-      let tuitionCost;
-      let boardingCost;
-      let foodCostPerMonth;
-      let healthInsuranceFee = 0;
-      let otherFees = 0;
-
-      if (semesterConfig) {
-        tuitionCost = Number(semesterConfig.tuition_cost_per_year);
-        boardingCost = Number(semesterConfig.boarding_cost_per_year);
-        foodCostPerMonth = Number(semesterConfig.food_cost_per_month);
-        healthInsuranceFee = Number(semesterConfig.health_insurance_fee || 0);
-        otherFees = Number(semesterConfig.other_fees || 0);
-      } else {
-        const costShareConfig = costShareRows.find((config) =>
-          String(config.academic_year || '').trim().toLowerCase() === academicYear.toLowerCase()
-          && String(config.program || '').trim().toLowerCase() === String(row.program || '').trim().toLowerCase()
-        )
-        || costShareRows.find((config) =>
-          String(config.academic_year || '').trim().toLowerCase() === academicYear.toLowerCase()
-        );
-
-        tuitionCost = Number(costShareConfig?.tuition_cost_per_year);
-        boardingCost = Number(costShareConfig?.boarding_cost_per_year);
-        foodCostPerMonth = Number(costShareConfig?.food_cost_per_month);
+      if (!resolved.config) {
+        skippedCount += 1;
+        continue;
       }
+
+      const {
+        tuitionCostPerYear: tuitionCost,
+        boardingCostPerYear: boardingCost,
+        foodCostPerMonth,
+        healthInsuranceFee,
+        otherFees,
+      } = resolved.config;
 
       if (
         Number.isNaN(tuitionCost)
@@ -2431,11 +2402,9 @@ router.post('/debt/reconcile', async (req, res) => {
         continue;
       }
 
-      const tuitionDebt = (tuitionCost * tuitionSharePercent) / 100;
-      const foodDebt = foodCostPerMonth * FOOD_MONTHS_PER_YEAR;
       const targetDebt = Math.min(
         99999999.99,
-        Math.max(0, Number((tuitionDebt + boardingCost + foodDebt + healthInsuranceFee + otherFees).toFixed(2)))
+        Math.max(0, calculateAnnualStudentDebt(resolved.config, tuitionSharePercent, FOOD_MONTHS_PER_YEAR))
       );
       const paidTotal = Math.min(99999999.99, Math.max(0, paidByStudentId.get(studentId) || 0));
       const currentBalance = Number(Math.max(0, Math.min(targetDebt, targetDebt - paidTotal)).toFixed(2));

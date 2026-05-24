@@ -19,6 +19,8 @@ class _FinanceDashboardScreenState extends State<FinanceDashboardScreen> {
   final int _verifiedBy = 1;
   int _selectedIndex = 0;
   Timer? _pollTimer;
+  final GlobalKey<NotificationsScreenState> _notificationsKey =
+      GlobalKey<NotificationsScreenState>();
 
   final _currencyFmt = NumberFormat.currency(locale: 'en_ET', symbol: 'ETB ');
 
@@ -357,7 +359,7 @@ class _FinanceDashboardScreenState extends State<FinanceDashboardScreen> {
     switch (_selectedIndex) {
       case 0: return 'Finance Dashboard';
       case 1: return 'Withdrawals';
-      default: return 'Notifications';
+      default: return 'My Activity';
     }
   }
 
@@ -373,6 +375,22 @@ class _FinanceDashboardScreenState extends State<FinanceDashboardScreen> {
             IconButton(icon: const Icon(Icons.refresh), onPressed: _loadPendingPayments),
           if (_selectedIndex == 1)
             IconButton(icon: const Icon(Icons.refresh), onPressed: _loadPendingWithdrawals),
+          if (_selectedIndex == 2) ...[
+            IconButton(
+              tooltip: 'Mark all read',
+              icon: const Icon(Icons.done_all),
+              onPressed: () => _notificationsKey.currentState?.markAllRead(),
+            ),
+            IconButton(
+              tooltip: 'Clear all',
+              icon: const Icon(Icons.delete_sweep_outlined),
+              onPressed: () => _notificationsKey.currentState?.clearAll(),
+            ),
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              onPressed: () => _notificationsKey.currentState?.reload(),
+            ),
+          ],
         ],
       ),
       body: IndexedStack(
@@ -380,7 +398,7 @@ class _FinanceDashboardScreenState extends State<FinanceDashboardScreen> {
         children: [
           _buildApprovalsTab(),
           _buildWithdrawalsTab(),
-          const NotificationsScreen(),
+          NotificationsScreen(key: _notificationsKey, embedded: true),
         ],
       ),
       bottomNavigationBar: NavigationBar(

@@ -26,6 +26,7 @@ import {
 } from '@mui/material'
 import { Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon } from '@mui/icons-material'
 import api from '../services/api'
+import { DEPARTMENTS } from '../constants/departments'
 
 interface SemesterAmount {
   id: number
@@ -49,7 +50,7 @@ const buildDefaultNewAmount = (): NewSemesterAmount => {
   return {
     academic_year: `${year}/${year + 1}`,
     campus: 'Main Campus',
-    program_type: 'Engineering',
+    program_type: DEPARTMENTS[0] || 'Computer Science',
     tuition_cost_per_year: 0,
     boarding_cost_per_year: 0,
     food_cost_per_month: 0,
@@ -197,7 +198,7 @@ export default function SemesterAmountsDashboard() {
                 <TableRow>
                   <TableCell>Academic Year</TableCell>
                   <TableCell>Campus</TableCell>
-                  <TableCell>Program Type</TableCell>
+                      <TableCell>Department</TableCell>
                   <TableCell>Tuition</TableCell>
                   <TableCell>Boarding</TableCell>
                   <TableCell>Food / Month</TableCell>
@@ -262,13 +263,20 @@ export default function SemesterAmountsDashboard() {
               </FormControl>
             </Grid>
             <Grid size={{ xs: 12, md: 4 }}>
-              <TextField
-                fullWidth
-                label="Program Type"
-                value={newAmount.program_type}
-                onChange={(e) => setNewAmount((prev) => ({ ...prev, program_type: e.target.value }))}
-                placeholder="Engineering"
-              />
+              <FormControl fullWidth>
+                <InputLabel>Department</InputLabel>
+                <Select
+                  value={newAmount.program_type}
+                  label="Department"
+                  onChange={(e) => setNewAmount((prev) => ({ ...prev, program_type: String(e.target.value) }))}
+                >
+                  {DEPARTMENTS.map((department) => (
+                    <MenuItem key={department} value={department}>
+                      {department}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
             </Grid>
             <Grid size={{ xs: 12, md: 3 }}>
               <TextField

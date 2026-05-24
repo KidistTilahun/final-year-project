@@ -38,6 +38,8 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedIndex = 0;
   int _unreadNotifications = 0;
   Timer? _pollTimer;
+  final GlobalKey<NotificationsScreenState> _notificationsKey =
+      GlobalKey<NotificationsScreenState>();
 
   @override
   void initState() {
@@ -1228,7 +1230,7 @@ class _HomeScreenState extends State<HomeScreen> {
         : _selectedIndex == 1
         ? 'Cost Statement'
         : _selectedIndex == 2
-        ? 'Notifications'
+        ? 'My Activity'
         : _selectedIndex == 3
         ? 'Account'
         : 'More';
@@ -1245,6 +1247,24 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? _loadDebtBalance
                   : _loadStudentStatement,
             ),
+          if (_selectedIndex == 2) ...[
+            IconButton(
+              tooltip: 'Mark all read',
+              icon: const Icon(Icons.done_all),
+              onPressed: () => _notificationsKey.currentState?.markAllRead(),
+            ),
+            IconButton(
+              tooltip: 'Clear all',
+              icon: const Icon(Icons.delete_sweep_outlined),
+              onPressed: () => _notificationsKey.currentState?.clearAll(),
+            ),
+            IconButton(
+              icon: const Icon(Icons.refresh),
+              tooltip: 'Refresh',
+              onPressed: () =>
+                  _notificationsKey.currentState?.reload(),
+            ),
+          ],
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: IconButton(
@@ -1286,7 +1306,7 @@ class _HomeScreenState extends State<HomeScreen> {
           children: [
             _buildDashboard(context, formatter),
             _buildStatement(context, formatter),
-            const NotificationsScreen(),
+            NotificationsScreen(key: _notificationsKey, embedded: true),
             const AccountScreen(),
             MoreScreen(
               withdrawalStatus: _withdrawalStatus,
@@ -1323,7 +1343,7 @@ class _HomeScreenState extends State<HomeScreen> {
               label: Text('$_unreadNotifications'),
               child: const Icon(Icons.notifications),
             ),
-            label: 'Notifications',
+            label: 'Activity',
           ),
           NavigationDestination(
             icon: Icon(Icons.lock_outline),
