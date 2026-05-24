@@ -362,16 +362,20 @@ CREATE TABLE IF NOT EXISTS public.fayda_config (
     id SERIAL PRIMARY KEY,
     api_endpoint VARCHAR(255) NOT NULL,
     api_key VARCHAR(255) NOT NULL,
-    institution_code VARCHAR(50) NOT NULL UNIQUE,
+    institution_code VARCHAR(50) NOT NULL,
     last_sync TIMESTAMP WITHOUT TIME ZONE,
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
     deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fayda_config_active
+ON public.fayda_config (institution_code)
+WHERE (deleted_at IS NULL);
+
 CREATE TABLE IF NOT EXISTS public.contracts (
     contract_id SERIAL PRIMARY KEY,
-    student_id INTEGER NOT NULL REFERENCES public._students_data(student_id) ON DELETE CASCADE UNIQUE,
+    student_id INTEGER NOT NULL REFERENCES public._students_data(student_id) ON DELETE CASCADE,
     university_name VARCHAR(100) NOT NULL DEFAULT 'Hawassa University',
     program VARCHAR(100) NOT NULL,
     academic_year VARCHAR(9) NOT NULL,
@@ -383,6 +387,10 @@ CREATE TABLE IF NOT EXISTS public.contracts (
     updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
     deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_contracts_student_active
+ON public.contracts (student_id)
+WHERE (deleted_at IS NULL);
 
 CREATE TABLE IF NOT EXISTS public.cost_shares (
     cost_share_id SERIAL PRIMARY KEY,
@@ -397,7 +405,7 @@ CREATE TABLE IF NOT EXISTS public.cost_shares (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_cost_shares_active
-ON public.cost_shares (program, academic_year)
+ON public.cost_shares (program, academic_year, campus)
 WHERE (deleted_at IS NULL);
 
 

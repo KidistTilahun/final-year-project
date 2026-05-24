@@ -2524,7 +2524,7 @@ router.post('/debt/reconcile', async (req, res) => {
     for (let i = 0; i < allStudentIds.length; i += BATCH_SIZE) {
       const batch = allStudentIds.slice(i, i + BATCH_SIZE);
       await Promise.all(batch.map(studentId => 
-        syncStudentDebtFromDepartmentConfig(pool, studentId)
+        syncStudentDebtFromDepartmentConfig(pool, studentId, true)
       ));
     }
 
@@ -2550,77 +2550,32 @@ router.post('/debt/reconcile', async (req, res) => {
   }
 });
 
-// GET /api/admin/database/health — lightweight DB health monitoring
-app.get('/api/admin/database/health', async (req, res) => {
+// POST /api/admin/sync-debts — refresh debt calculations for all users in batches
+router.post('/sync-debts', async (req, res) => {
   try {
-    const client = await pool.connect();
-    await client.query('SELECT 1');
-    res.status(200).json({ status: 'OK' });
+    const allStudentsQuery = await pool.query('SELECT student_id FROM public.students');
+    const allStudentIds = allStudentsQuery.rows.map(row => Number(row.student_id));
+
+    const BATCH_SIZE = 100;
+    for (let i = 0; i < allStudentIds.length; i += BATCH_SIZE) {
+      const batch = allStudentIds.slice(i, i + BATCH_SIZE);
+      await Promise.all(batch.map(studentId =>
+        syncStudentDebtFromDepartmentConfig(pool, studentId, true)
+      ));
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Successfully synced ${allStudentIds.length} students in batches.`
+    });
   } catch (error) {
-    console.error('Database health check failed:', error);
-    res.status(500).json({ status: 'ERROR' });
+    console.error('Batch sync failed:', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Internal server error during batch synchronization.'
+    });
   }
 });
-
-// POST /api/admin/debt/reconcile — reconcile debt for all students
-app.post('/api/admin/debt/reconcile', async (req, res) => {
-  let client;
-  try {
-    client = await pool.connect();
-    await client.query('BEGIN');
-
-    const studentsQuery = await client.query('SELECT student_id FROM public.students');
-    const studentIds = studentsQuery.rows.map(row => Number(row.student_id));
-
-    for (const studentId of studentIds) {
-      await reconcileDebtForStudent(client, studentId);
-    }
-
-    await client.query('COMMIT');
-    res.status(200).json({ message: 'Debt reconciliation completed successfully' });
-  } catch (error) {
-    if (client) {
-      await client.query('ROLLBACK');
-    }
-    console.error('Debt reconcile error:', error);
-    res.status(500).json({ error: 'Failed to reconcile debt' });
-  } finally {
-    if (client) {
-      client.release();
-    }
-  }
-});
-
-  // After reconciling all students, refresh debt calculations for all users
-  // Wrap it in an Express route handler marked as 'async'
-  router.post('/sync-debts', async (req, res) => {
-    try {
-      const allStudentsQuery = await pool.query('SELECT student_id FROM public.students');
-      const allStudentIds = allStudentsQuery.rows.map(row => Number(row.student_id));
-
-      // Process in batches to avoid overwhelming the system
-      const BATCH_SIZE = 100;
-      for (let i = 0; i < allStudentIds.length; i += BATCH_SIZE) {
-        const batch = allStudentIds.slice(i, i + BATCH_SIZE);
-        await Promise.all(batch.map(studentId =>
-          syncStudentDebtFromDepartmentConfig(pool, studentId)
-        ));
-      }
-
-      return res.status(200).json({
-        success: true,
-        message: `Successfully synced ${allStudentIds.length} students in batches.`
-      });
-
-    } catch (error) {
-      console.error('Batch sync failed:', error);
-      return res.status(500).json({
-        success: false,
-        error: 'Internal server error during batch synchronization.'
-      });
-    }
-  });
-
 
 // GET /api/admin/database/health — lightweight DB health monitoring
 router.get('/database/health', async (req, res) => {
@@ -2927,21 +2882,6 @@ router.post('/payments/:id/approve', async (req, res) => {
     }
     console.error('Approve payment error:', error);
     res.status(500).json({ error: 'Failed to approve payment' });
-  } finally {
-    if (client) {
-      client.release();
-    }
-  }
-});
-
-// GET /api/admin/database/health — lightweight DB health monitoring
-router.get('/database/health', async (req, res) => {
-  const client = await pool.connect();
-  try {
-    await client.query('SELECT 1');
-    res.status(200).send('OK');
-  } catch (err) {
-    res.status(500).send('DB is down');
   } finally {
     if (client) {
       client.release();

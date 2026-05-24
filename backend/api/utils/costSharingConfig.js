@@ -37,7 +37,17 @@ function sanitizeCostConfig(config) {
 }
 
 function normalizeDepartmentKey(value) {
-  return String(value || '').trim().toLowerCase();
+  if (!value) return '';
+  return String(value)
+    .trim()
+    .toLowerCase()
+    .replace(/^dept\s+of\s+/g, '')
+    .replace(/^department\s+of\s+/g, '')
+    .replace(/\s+department$/g, '')
+    .replace(/\s+dept$/g, '')
+    .replace(/&/g, 'and')
+    .replace(/[-\s]+/g, ' ')
+    .trim();
 }
 
 function normalizeCampus(value) {
@@ -278,8 +288,11 @@ function calculateProratedWithdrawalDebt(config, tuitionSharePercent, daysEnroll
 
 /**
  * Repair corrupt debt_records using department cost-sharing config.
+ * @param {object} pool DB pool
+ * @param {number} studentId
+ * @param {boolean} force If true, update even if not "suspiciously" corrupt.
  */
-async function syncStudentDebtFromDepartmentConfig(pool, studentId) {
+async function syncStudentDebtFromDepartmentConfig(pool, studentId, force = false) {
   const studentCols = await pool.query(
     `SELECT column_name FROM information_schema.columns
      WHERE table_schema = 'public' AND table_name = 'students'
@@ -354,10 +367,12 @@ async function syncStudentDebtFromDepartmentConfig(pool, studentId) {
   const paidTotal = safeBalance(paidRes.rows[0]?.paid);
 
   const needsRepair =
-    currentBalance > SUSPICIOUS_BALANCE_ETB
+    force
+    || currentBalance > SUSPICIOUS_BALANCE_ETB
     || initialAmount > SUSPICIOUS_BALANCE_ETB
     || currentBalance > targetDebt * 1.25 + 500
-    || initialAmount > targetDebt * 1.25 + 500;
+    || initialAmount > targetDebt * 1.25 + 500
+    || Math.abs(currentBalance - (targetDebt - paidTotal)) > 1.0;
 
   if (!needsRepair) {
     return { repaired: false, currentBalance, targetDebt };
