@@ -129,9 +129,9 @@ async function fetchDepartmentCostConfig(pool, { department, campus, academicYea
               tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
               health_insurance_fee, other_fees
        FROM public.semester_amounts
-       WHERE LOWER(TRIM(academic_year)) = LOWER($1)
-         AND LOWER(TRIM(COALESCE(campus, 'Main Campus'))) = LOWER($2)
-         AND LOWER(TRIM(program_type)) = $3
+       WHERE LOWER(TRIM(academic_year::text)) = LOWER(TRIM($1::text))
+         AND LOWER(TRIM(COALESCE(campus, 'Main Campus')::text)) = LOWER($2)
+         AND LOWER(TRIM(program_type::text)) = $3
        ORDER BY effective_from DESC NULLS LAST, id DESC
        LIMIT 1`,
       [year, campusNorm, deptKey]
@@ -150,8 +150,8 @@ async function fetchDepartmentCostConfig(pool, { department, campus, academicYea
               tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
               health_insurance_fee, other_fees
        FROM public.semester_amounts
-       WHERE LOWER(TRIM(academic_year)) = LOWER($1)
-         AND LOWER(TRIM(program_type)) = $2
+       WHERE LOWER(TRIM(academic_year::text)) = LOWER(TRIM($1::text))
+         AND LOWER(TRIM(program_type::text)) = $2
        ORDER BY effective_from DESC NULLS LAST, id DESC
        LIMIT 1`,
       [year, deptKey]
@@ -175,9 +175,9 @@ async function fetchDepartmentCostConfig(pool, { department, campus, academicYea
       `SELECT program, academic_year, campus,
               tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month
        FROM public.cost_shares
-       WHERE LOWER(TRIM(academic_year)) = LOWER($1)
-         AND LOWER(TRIM(COALESCE(campus, 'Main Campus'))) = LOWER($2)
-         AND LOWER(TRIM(program)) = $3
+       WHERE LOWER(TRIM(academic_year::text)) = LOWER(TRIM($1::text))
+         AND LOWER(TRIM(COALESCE(campus, 'Main Campus')::text)) = LOWER($2)
+         AND LOWER(TRIM(program::text)) = $3
        ORDER BY academic_year DESC
        LIMIT 1`,
       [year, campusNorm, deptKey]
@@ -195,8 +195,8 @@ async function fetchDepartmentCostConfig(pool, { department, campus, academicYea
       `SELECT program, academic_year, campus,
               tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month
        FROM public.cost_shares
-       WHERE LOWER(TRIM(academic_year)) = LOWER($1)
-         AND LOWER(TRIM(program)) = $2
+       WHERE LOWER(TRIM(academic_year::text)) = LOWER(TRIM($1::text))
+         AND LOWER(TRIM(program::text)) = $2
        ORDER BY academic_year DESC
        LIMIT 1`,
       [year, deptKey]
@@ -280,8 +280,8 @@ async function fetchLatestDepartmentCostConfig(pool, { department, campus }) {
               tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
               health_insurance_fee, other_fees
        FROM public.semester_amounts
-       WHERE LOWER(TRIM(program_type)) = $1
-         AND LOWER(TRIM(COALESCE(campus, 'Main Campus'))) = LOWER($2)
+       WHERE LOWER(TRIM(program_type::text)) = $1
+         AND LOWER(TRIM(COALESCE(campus, 'Main Campus')::text)) = LOWER($2)
        ORDER BY effective_from DESC NULLS LAST, id DESC
        LIMIT 1`,
       [deptKey, campusNorm]
@@ -295,7 +295,7 @@ async function fetchLatestDepartmentCostConfig(pool, { department, campus }) {
               tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
               health_insurance_fee, other_fees
        FROM public.semester_amounts
-       WHERE LOWER(TRIM(program_type)) = $1
+       WHERE LOWER(TRIM(program_type::text)) = $1
        ORDER BY effective_from DESC NULLS LAST, id DESC
        LIMIT 1`,
       [deptKey]
@@ -314,7 +314,7 @@ async function fetchLatestDepartmentCostConfig(pool, { department, campus }) {
       `SELECT program, academic_year, campus,
               tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month
        FROM public.cost_shares
-       WHERE LOWER(TRIM(program)) = $1
+       WHERE LOWER(TRIM(program::text)) = $1
        ORDER BY academic_year DESC NULLS LAST
        LIMIT 1`,
       [deptKey]
