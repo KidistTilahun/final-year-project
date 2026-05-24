@@ -8,8 +8,6 @@ const router = express.Router();
 
 // Supabase exposes "semester_amounts" as a view; the real backing table is
 // "_semester_amounts_data". We detect which one to use at startup.
-// For reads we always use the view (it works fine); for writes we use the
-// raw table when the view is detected.
 let _writeTable = null;   // resolved once, then cached
 let _schemaPromise = null; // schema introspection cached for process lifetime
 
@@ -39,7 +37,6 @@ async function resolveWriteTable() {
       return _writeTable;
     }
 
-    // 3. Last resort: check if semester_amounts itself is a table or view
     const baseCheck = await pool.query(`
       SELECT relkind FROM pg_class
       JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
@@ -48,7 +45,6 @@ async function resolveWriteTable() {
     `);
 
     const relkind = baseCheck.rows[0]?.relkind;
-    // 'v' = view, 'r' = ordinary table
     _writeTable = relkind === 'v' ? '_semester_amounts_data' : 'semester_amounts';
     return _writeTable;
   } catch (err) {
@@ -56,8 +52,6 @@ async function resolveWriteTable() {
     return 'semester_amounts';
   }
 }
-
-
 
 async function getSchema() {
   if (!_schemaPromise) {
@@ -86,7 +80,6 @@ async function getSchema() {
             : null,
           hasStudentId:          columns.has('student_id'),
           hasSemester:           columns.has('semester'),
-          hasTuitionSharePercent: columns.has('tuition_share_percent'),
           hasTuitionPerSemester: columns.has('tuition_cost_per_semester'),
           hasBoardingPerSemester: columns.has('boarding_cost_per_semester'),
           hasFoodPerSemester:    columns.has('food_cost_per_semester'),
@@ -106,23 +99,16 @@ async function getSchema() {
   return _schemaPromise;
 }
 
-/**
- * Convert "2026/2027" → 2026 when the DB column is INTEGER,
- * otherwise return the trimmed string as-is.
- */
 function normalizeAcademicYear(value, isInt) {
   const str = String(value || '').trim();
   if (!isInt) return str;
   const year = parseInt(str.split('/')[0], 10);
   if (Number.isNaN(year)) {
-    throw new Error(
-      `Invalid academic_year value: "${value}". Expected a year like "2026" or "2026/2027".`
-    );
+    throw new Error(`Invalid academic_year value: "${value}". Expected a year like "2026".`);
   }
   return year;
 }
 
-/** Department templates use student_id IS NULL on Supabase legacy schema. */
 function departmentTemplateWhere(schema) {
   const parts = [];
   if (schema.hasDeletedAt) parts.push('deleted_at IS NULL');
@@ -130,32 +116,13 @@ function departmentTemplateWhere(schema) {
   return parts.length ? `WHERE ${parts.join(' AND ')}` : '';
 }
 
-/**
- * Supabase _semester_amounts_data mixes per-student rows with department templates.
- * Fill legacy NOT NULL per-semester columns from yearly/monthly admin inputs.
- */
 function appendLegacySemesterColumns(schema, cols, vals, fees) {
   const { tuitionCost, boardingCost, foodCost } = fees;
-  if (schema.hasStudentId) {
-    cols.push('student_id');
-    vals.push(null);
-  }
-  if (schema.hasSemester) {
-    cols.push('semester');
-    vals.push(null);
-  }
-  if (schema.hasTuitionPerSemester) {
-    cols.push('tuition_cost_per_semester');
-    vals.push(tuitionCost / 2);
-  }
-  if (schema.hasBoardingPerSemester) {
-    cols.push('boarding_cost_per_semester');
-    vals.push(boardingCost / 2);
-  }
-  if (schema.hasFoodPerSemester) {
-    cols.push('food_cost_per_semester');
-    vals.push(foodCost * 4);
-  }
+  if (schema.hasStudentId) { cols.push('student_id'); vals.push(null); }
+  if (schema.hasSemester) { cols.push('semester'); vals.push(null); }
+  if (schema.hasTuitionPerSemester) { cols.push('tuition_cost_per_semester'); vals.push(tuitionCost / 2); }
+  if (schema.hasBoardingPerSemester) { cols.push('boarding_cost_per_semester'); vals.push(boardingCost / 2); }
+  if (schema.hasFoodPerSemester) { cols.push('food_cost_per_semester'); vals.push(foodCost * 4); }
 }
 
 router.use(authenticateRequest);
@@ -170,16 +137,9 @@ router.get('/', requireRoles(['admin', 'finance', 'department_head']), async (re
     const idExpr          = schema.idColumn          ? schema.idColumn          : 'NULL::integer';
     const programTypeExpr = schema.programTypeColumn ? schema.programTypeColumn : "'Unknown'::text";
     const effectiveFromExpr = schema.hasEffectiveFrom ? 'effective_from'        : 'NULL::date';
-    const createdAtExpr   = schema.hasCreatedAt      ? 'created_at'             : 'NULL::timestamp';
-    const updatedAtExpr   = schema.hasUpdatedAt      ? 'updated_at'             : 'NULL::timestamp';
-    const healthExpr      = schema.hasHealthInsuranceFee
-      ? 'health_insurance_fee'
-      : '0.00::numeric AS health_insurance_fee';
-    const otherFeesExpr   = schema.hasOtherFees
-      ? 'other_fees'
-      : '0.00::numeric AS other_fees';
+    const healthExpr      = schema.hasHealthInsuranceFee ? 'health_insurance_fee' : '0.00::numeric';
+    const otherFeesExpr   = schema.hasOtherFees ? 'other_fees' : '0.00::numeric';
 
-    // Always read from the view — it works fine for SELECTs
     const result = await pool.query(
       `SELECT
          ${idExpr} AS id,
@@ -189,11 +149,9 @@ router.get('/', requireRoles(['admin', 'finance', 'department_head']), async (re
          tuition_cost_per_year,
          boarding_cost_per_year,
          food_cost_per_month,
-         ${healthExpr},
-         ${otherFeesExpr},
-         ${effectiveFromExpr} AS effective_from,
-         ${createdAtExpr} AS created_at,
-         ${updatedAtExpr} AS updated_at
+         ${healthExpr} AS health_insurance_fee,
+         ${otherFeesExpr} AS other_fees,
+         ${effectiveFromExpr} AS effective_from
        FROM public.semester_amounts
        ${departmentTemplateWhere(schema)}
        ORDER BY academic_year DESC, campus ASC, program_type ASC`
@@ -208,300 +166,148 @@ router.get('/', requireRoles(['admin', 'finance', 'department_head']), async (re
   }
 });
 
-// ── POST / ────────────────────────────────────────────────────────────────────
+// ── POST / (Insert or Smart Restore) ──────────────────────────────────────────
 router.post('/', requireRoles(['admin', 'finance']), async (req, res) => {
   try {
     const {
-      academic_year,
-      campus,
-      program_type,
-      tuition_cost_per_year,
-      boarding_cost_per_year,
-      food_cost_per_month,
-      health_insurance_fee = 0,
-      other_fees = 0,
-      effective_from,
+      academic_year, campus, program_type,
+      tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
+      health_insurance_fee = 0, other_fees = 0, effective_from,
     } = req.body || {};
 
     if (!academic_year || !campus || !program_type || !effective_from) {
-      return res.status(400).json({
-        error: 'academic_year, campus, program_type, and effective_from are required',
-      });
+      return res.status(400).json({ error: 'Required fields missing' });
     }
 
-    const tuitionCost  = Number(tuition_cost_per_year);
-    const boardingCost = Number(boarding_cost_per_year);
-    const foodCost     = Number(food_cost_per_month);
-    const healthFee    = Number(health_insurance_fee);
-    const otherFee     = Number(other_fees);
-
-    if ([tuitionCost, boardingCost, foodCost, healthFee, otherFee].some(
-      (v) => Number.isNaN(v) || v < 0 || v > MAX_MONEY_ETB
-    )) {
-      return res.status(400).json({
-        error: `All fee values must be valid non-negative numbers not exceeding ${MAX_MONEY_ETB.toLocaleString('en-ET')} ETB`,
-      });
-    }
+    const costs = {
+      tuitionCost: Number(tuition_cost_per_year),
+      boardingCost: Number(boarding_cost_per_year),
+      foodCost: Number(food_cost_per_month),
+      healthFee: Number(health_insurance_fee),
+      otherFee: Number(other_fees)
+    };
 
     const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);
+    const normalizedYear = normalizeAcademicYear(academic_year, schema.academicYearIsInt);
 
-    if (!schema.programTypeColumn) {
-      return res.status(500).json({ error: 'semester_amounts table is missing program_type column' });
-    }
-
-    let normalizedYear;
-    try {
-      normalizedYear = normalizeAcademicYear(academic_year, schema.academicYearIsInt);
-    } catch (e) {
-      return res.status(400).json({ error: e.message });
-    }
-
-    const cols = [
-      'academic_year', 'campus', schema.programTypeColumn,
-      'tuition_cost_per_year', 'boarding_cost_per_year', 'food_cost_per_month',
-    ];
-    const vals = [
-      normalizedYear, String(campus).trim(), String(program_type).trim(),
-      tuitionCost, boardingCost, foodCost,
-    ];
-
-    if (schema.hasHealthInsuranceFee) { cols.push('health_insurance_fee'); vals.push(healthFee); }
-    if (schema.hasOtherFees)          { cols.push('other_fees');           vals.push(otherFee); }
-    if (schema.hasEffectiveFrom)      { cols.push('effective_from');       vals.push(effective_from); }
-    appendLegacySemesterColumns(schema, cols, vals, { tuitionCost, boardingCost, foodCost });
-    if (schema.hasCreatedAt)          { cols.push('created_at');           vals.push(new Date()); }
-    if (schema.hasUpdatedAt)          { cols.push('updated_at');           vals.push(new Date()); }
-
-    const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
-
-    const idExpr          = schema.idColumn          ? schema.idColumn          : 'NULL::integer';
-    const programTypeExpr = schema.programTypeColumn;
-    const effectiveFromExpr = schema.hasEffectiveFrom ? 'effective_from'        : 'NULL::date';
-    const createdAtExpr   = schema.hasCreatedAt      ? 'created_at'             : 'NULL::timestamp';
-    const updatedAtExpr   = schema.hasUpdatedAt      ? 'updated_at'             : 'NULL::timestamp';
-    const healthExpr      = schema.hasHealthInsuranceFee
-      ? 'health_insurance_fee'
-      : '0.00::numeric AS health_insurance_fee';
-    const otherFeesExpr   = schema.hasOtherFees ? 'other_fees' : '0.00::numeric AS other_fees';
-
-    const result = await pool.query(
-      `WITH inserted AS (
-         INSERT INTO public.${writeTable} (${cols.join(', ')})
-         VALUES (${placeholders})
-         RETURNING *
-       )
-       SELECT
-         ${idExpr} AS id,
-         academic_year,
-         campus,
-         ${programTypeExpr} AS program_type,
-         tuition_cost_per_year,
-         boarding_cost_per_year,
-         food_cost_per_month,
-         ${healthExpr},
-         ${otherFeesExpr},
-         ${effectiveFromExpr} AS effective_from,
-         ${createdAtExpr} AS created_at,
-         ${updatedAtExpr} AS updated_at
-       FROM inserted`,
-      vals
+    // ── SMART RESTORE LOGIC ──────────────────────────────────────────────────
+    // Check if an existing (potentially deleted) record matches the unique criteria
+    const existingRes = await pool.query(
+      `SELECT ${schema.idColumn} AS id, deleted_at
+       FROM public.${writeTable}
+       WHERE academic_year::text = $1::text
+         AND campus = $2
+         AND ${schema.programTypeColumn} = $3
+       LIMIT 1`,
+      [normalizedYear, String(campus).trim(), String(program_type).trim()]
     );
 
-    await cacheDel(CACHE_KEYS.semesterAmountsAll);
-    return res.status(201).json({ success: true, amount: result.rows[0] });
-  } catch (error) {
-    console.error('Semester amount creation error:', error);
-    if (error?.code === '23505') {
-      return res.status(409).json({
-        error: 'Configuration already exists for this academic year, campus, and program type',
-      });
+    if (existingRes.rows.length > 0) {
+      const existing = existingRes.rows[0];
+
+      // Case A: Record is active -> Block duplicate
+      if (existing.deleted_at === null) {
+        return res.status(409).json({ error: 'Configuration already exists and is active.' });
+      }
+
+      // Case B: Record is deleted -> AUTOMATIC RESTORE
+      console.log(`Reactivating deleted configuration for ${normalizedYear} / ${campus}`);
+      const setClauses = [
+        'deleted_at = NULL', 'updated_at = NOW()',
+        'tuition_cost_per_year = $2', 'boarding_cost_per_year = $3',
+        'food_cost_per_month = $4', 'effective_from = $5'
+      ];
+      const updateVals = [existing.id, costs.tuitionCost, costs.boardingCost, costs.foodCost, effective_from];
+
+      if (schema.hasHealthInsuranceFee) { setClauses.push(`health_insurance_fee = $${updateVals.length + 1}`); updateVals.push(costs.healthFee); }
+      if (schema.hasOtherFees) { setClauses.push(`other_fees = $${updateVals.length + 1}`); updateVals.push(costs.otherFee); }
+
+      await pool.query(
+        `UPDATE public.${writeTable} SET ${setClauses.join(', ')} WHERE ${schema.idColumn} = $1`,
+        updateVals
+      );
+
+      await cacheDel(CACHE_KEYS.semesterAmountsAll);
+      return res.status(200).json({ success: true, message: 'Configuration restored from history' });
     }
-    return res.status(500).json({
-      error: error?.message || 'Failed to create semester amount',
-      code: error?.code || null,
-    });
+
+    // ── NORMAL INSERT ────────────────────────────────────────────────────────
+    const cols = [
+      'academic_year', 'campus', schema.programTypeColumn,
+      'tuition_cost_per_year', 'boarding_cost_per_year', 'food_cost_per_month'
+    ];
+    const vals = [normalizedYear, String(campus).trim(), String(program_type).trim(), costs.tuitionCost, costs.boardingCost, costs.foodCost];
+
+    if (schema.hasHealthInsuranceFee) { cols.push('health_insurance_fee'); vals.push(costs.healthFee); }
+    if (schema.hasOtherFees) { cols.push('other_fees'); vals.push(costs.otherFee); }
+    if (schema.hasEffectiveFrom) { cols.push('effective_from'); vals.push(effective_from); }
+    appendLegacySemesterColumns(schema, cols, vals, costs);
+    if (schema.hasCreatedAt) { cols.push('created_at'); vals.push(new Date()); }
+    if (schema.hasUpdatedAt) { cols.push('updated_at'); vals.push(new Date()); }
+
+    const placeholders = vals.map((_, i) => `$${i + 1}`).join(', ');
+    await pool.query(`INSERT INTO public.${writeTable} (${cols.join(', ')}) VALUES (${placeholders})`, vals);
+
+    await cacheDel(CACHE_KEYS.semesterAmountsAll);
+    return res.status(201).json({ success: true });
+  } catch (error) {
+    console.error('Creation error:', error.message);
+    res.status(500).json({ error: error.message });
   }
 });
 
 // ── PUT /:id ──────────────────────────────────────────────────────────────────
 router.put('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
   try {
-    const id = String(req.params.id || '').trim();
-    if (!id) return res.status(400).json({ error: 'Invalid semester amount id' });
-
+    const id = req.params.id;
     const {
-      academic_year,
-      campus,
-      program_type,
-      tuition_cost_per_year,
-      boarding_cost_per_year,
-      food_cost_per_month,
-      health_insurance_fee = 0,
-      other_fees = 0,
-      effective_from,
+      academic_year, campus, program_type,
+      tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
+      health_insurance_fee = 0, other_fees = 0, effective_from,
     } = req.body || {};
 
-    if (!academic_year || !campus || !program_type || !effective_from) {
-      return res.status(400).json({
-        error: 'academic_year, campus, program_type, and effective_from are required',
-      });
-    }
-
-    const tuitionCost  = Number(tuition_cost_per_year);
-    const boardingCost = Number(boarding_cost_per_year);
-    const foodCost     = Number(food_cost_per_month);
-    const healthFee    = Number(health_insurance_fee);
-    const otherFee     = Number(other_fees);
-
-    if ([tuitionCost, boardingCost, foodCost, healthFee, otherFee].some(
-      (v) => Number.isNaN(v) || v < 0 || v > MAX_MONEY_ETB
-    )) {
-      return res.status(400).json({
-        error: `All fee values must be valid non-negative numbers not exceeding ${MAX_MONEY_ETB.toLocaleString('en-ET')} ETB`,
-      });
-    }
-
     const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);
-
-    if (!schema.idColumn || !schema.programTypeColumn) {
-      return res.status(500).json({ error: 'semester_amounts table is missing id or program_type column' });
-    }
-
-    let normalizedYear;
-    try {
-      normalizedYear = normalizeAcademicYear(academic_year, schema.academicYearIsInt);
-    } catch (e) {
-      return res.status(400).json({ error: e.message });
-    }
+    const normalizedYear = normalizeAcademicYear(academic_year, schema.academicYearIsInt);
 
     const setClauses = [
       'academic_year = $1', 'campus = $2', `${schema.programTypeColumn} = $3`,
       'tuition_cost_per_year = $4', 'boarding_cost_per_year = $5', 'food_cost_per_month = $6',
+      'effective_from = $7', 'updated_at = NOW()'
     ];
     const vals = [
       normalizedYear, String(campus).trim(), String(program_type).trim(),
-      tuitionCost, boardingCost, foodCost,
+      Number(tuition_cost_per_year), Number(boarding_cost_per_year), Number(food_cost_per_month),
+      effective_from, id
     ];
 
-    if (schema.hasHealthInsuranceFee) { setClauses.push(`health_insurance_fee = $${vals.length + 1}`); vals.push(healthFee); }
-    if (schema.hasOtherFees)          { setClauses.push(`other_fees = $${vals.length + 1}`);           vals.push(otherFee); }
-    if (schema.hasEffectiveFrom)      { setClauses.push(`effective_from = $${vals.length + 1}`);       vals.push(effective_from); }
-    if (schema.hasTuitionPerSemester) {
-      setClauses.push(`tuition_cost_per_semester = $${vals.length + 1}`);
-      vals.push(tuitionCost / 2);
-    }
-    if (schema.hasBoardingPerSemester) {
-      setClauses.push(`boarding_cost_per_semester = $${vals.length + 1}`);
-      vals.push(boardingCost / 2);
-    }
-    if (schema.hasFoodPerSemester) {
-      setClauses.push(`food_cost_per_semester = $${vals.length + 1}`);
-      vals.push(foodCost * 4);
-    }
-    if (schema.hasUpdatedAt)          { setClauses.push('updated_at = NOW()'); }
+    if (schema.hasHealthInsuranceFee) { setClauses.push(`health_insurance_fee = $${vals.length + 1}`); vals.splice(vals.length-1, 0, Number(health_insurance_fee)); }
+    if (schema.hasOtherFees) { setClauses.push(`other_fees = $${vals.length + 1}`); vals.splice(vals.length-1, 0, Number(other_fees)); }
 
-    vals.push(id);
-
-    const templateFilter = schema.hasStudentId ? ' AND student_id IS NULL' : '';
-    const idExpr          = schema.idColumn;
-    const programTypeExpr = schema.programTypeColumn;
-    const effectiveFromExpr = schema.hasEffectiveFrom ? 'effective_from'  : 'NULL::date';
-    const createdAtExpr   = schema.hasCreatedAt      ? 'created_at'       : 'NULL::timestamp';
-    const updatedAtExpr   = schema.hasUpdatedAt      ? 'updated_at'       : 'NULL::timestamp';
-    const healthExpr      = schema.hasHealthInsuranceFee
-      ? 'health_insurance_fee'
-      : '0.00::numeric AS health_insurance_fee';
-    const otherFeesExpr   = schema.hasOtherFees ? 'other_fees' : '0.00::numeric AS other_fees';
-
-    const result = await pool.query(
-      `WITH updated AS (
-         UPDATE public.${writeTable}
-         SET ${setClauses.join(', ')}
-         WHERE ${schema.idColumn}::text = $${vals.length}${templateFilter}
-         RETURNING *
-       )
-       SELECT
-         ${idExpr} AS id,
-         academic_year,
-         campus,
-         ${programTypeExpr} AS program_type,
-         tuition_cost_per_year,
-         boarding_cost_per_year,
-         food_cost_per_month,
-         ${healthExpr},
-         ${otherFeesExpr},
-         ${effectiveFromExpr} AS effective_from,
-         ${createdAtExpr} AS created_at,
-         ${updatedAtExpr} AS updated_at
-       FROM updated`,
-      vals
-    );
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Semester amount configuration not found' });
-    }
+    await pool.query(`UPDATE public.${writeTable} SET ${setClauses.join(', ')} WHERE ${schema.idColumn}::text = $${vals.length}`, vals);
 
     await cacheDel(CACHE_KEYS.semesterAmountsAll);
-    return res.json({ success: true, amount: result.rows[0] });
+    res.json({ success: true });
   } catch (error) {
-    console.error('Semester amount update error:', error);
-    if (error?.code === '23505') {
-      return res.status(409).json({
-        error: 'Configuration already exists for this academic year, campus, and program type',
-      });
-    }
-    return res.status(500).json({
-      error: error?.message || 'Failed to update semester amount',
-      code: error?.code || null,
-    });
+    res.status(500).json({ error: error.message });
   }
 });
 
 // ── DELETE /:id ───────────────────────────────────────────────────────────────
 router.delete('/:id', requireRoles(['admin', 'finance']), async (req, res) => {
   try {
-    const id = String(req.params.id || '').trim();
-    if (!id) return res.status(400).json({ error: 'Invalid semester amount id' });
-
+    const id = req.params.id;
     const [schema, writeTable] = await Promise.all([getSchema(), resolveWriteTable()]);
 
-    if (!schema.idColumn) {
-      return res.status(500).json({ error: 'semester_amounts table is missing id column' });
-    }
-
-    const templateFilter = schema.hasStudentId ? ' AND student_id IS NULL' : '';
-    const whereClause = `${schema.idColumn}::text = $1${templateFilter}`;
-    let result;
-
-    if (schema.hasDeletedAt) {
-      result = await pool.query(
-        `UPDATE public.${writeTable}
-         SET deleted_at = NOW()${schema.hasUpdatedAt ? ', updated_at = NOW()' : ''}
-         WHERE ${whereClause}
-         RETURNING ${schema.idColumn} AS id`,
-        [id]
-      );
-    } else {
-      result = await pool.query(
-        `DELETE FROM public.${writeTable}
-         WHERE ${whereClause}
-         RETURNING ${schema.idColumn} AS id`,
-        [id]
-      );
-    }
-
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Semester amount configuration not found' });
-    }
+    // Perform Soft-Delete
+    await pool.query(
+      `UPDATE public.${writeTable} SET deleted_at = NOW() WHERE ${schema.idColumn}::text = $1`,
+      [id]
+    );
 
     await cacheDel(CACHE_KEYS.semesterAmountsAll);
-    return res.json({ success: true, message: 'Semester amount deleted successfully' });
+    res.json({ success: true });
   } catch (error) {
-    console.error('Semester amount deletion error:', error);
-    return res.status(500).json({
-      error: error?.message || 'Failed to delete semester amount',
-      code: error?.code || null,
-    });
+    res.status(500).json({ error: error.message });
   }
 });
 
