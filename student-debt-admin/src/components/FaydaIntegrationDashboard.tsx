@@ -64,10 +64,9 @@ export default function FaydaIntegrationDashboard() {
         setConfigExists(false);
       } else {
         console.error('Failed to load Fayda config', err);
-        showSnack(
-          err?.response?.data?.error || 'Failed to load configuration. Check server logs.',
-          'error'
-        );
+        const serverError = err?.response?.data?.error || 'Failed to load configuration';
+        const serverDetail = err?.response?.data?.detail ? ` (${err.response.data.detail})` : '';
+        showSnack(`${serverError}${serverDetail}`, 'error');
       }
     } finally {
       setLoading(false);
