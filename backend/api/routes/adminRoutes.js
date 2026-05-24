@@ -152,6 +152,7 @@ const {
   FOOD_MONTHS_PER_YEAR,
   fetchLatestDepartmentCostConfig,
   normalizeDepartmentKey,
+  syncStudentDebtFromDepartmentConfig,
 } = require('../utils/costSharingConfig');
 
 function normalizeAdminRole(role) {
@@ -2527,6 +2528,9 @@ router.post('/debt/reconcile', async (req, res) => {
       ));
     }
 
+    await client.query('COMMIT');
+    await client.query('COMMIT');
+
     res.json({
       success: true,
       message: `Debt reconciliation completed. Reconciled ${reconciledCount} student(s), skipped ${skippedCount}.`,
@@ -2543,6 +2547,61 @@ router.post('/debt/reconcile', async (req, res) => {
     if (client) {
       client.release();
     }
+  }
+});
+
+// GET /api/admin/database/health — lightweight DB health monitoring
+app.get('/api/admin/database/health', async (req, res) => {
+  try {
+    const client = await pool.connect();
+    await client.query('SELECT 1');
+    res.status(200).json({ status: 'OK' });
+  } catch (error) {
+    console.error('Database health check failed:', error);
+    res.status(500).json({ status: 'ERROR' });
+  }
+});
+
+// POST /api/admin/debt/reconcile — reconcile debt for all students
+app.post('/api/admin/debt/reconcile', async (req, res) => {
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    const studentsQuery = await client.query('SELECT student_id FROM public.students');
+    const studentIds = studentsQuery.rows.map(row => Number(row.student_id));
+
+    for (const studentId of studentIds) {
+      await reconcileDebtForStudent(client, studentId);
+    }
+
+    await client.query('COMMIT');
+    res.status(200).json({ message: 'Debt reconciliation completed successfully' });
+  } catch (error) {
+    if (client) {
+      await client.query('ROLLBACK');
+    }
+    console.error('Debt reconcile error:', error);
+    res.status(500).json({ error: 'Failed to reconcile debt' });
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+});
+
+  // After reconciling all students, refresh debt calculations for all users
+  const allStudentsQuery = await pool.query('SELECT student_id FROM public.students');
+  const allStudentIds = allStudentsQuery.rows.map(row => Number(row.student_id));
+  
+  // Process in batches to avoid overwhelming the system
+  const BATCH_SIZE = 100;
+  for (let i = 0; i < allStudentIds.length; i += BATCH_SIZE) {
+    const batch = allStudentIds.slice(i, i + BATCH_SIZE);
+    await Promise.all(batch.map(studentId => 
+      syncStudentDebtFromDepartmentConfig(pool, studentId)
+    ));
   }
 });
 
