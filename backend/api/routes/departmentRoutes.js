@@ -3,7 +3,7 @@ const pool = require('../config/db');
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { auditLog } = require('../utils/auditLog');
 const { getColumns } = require('../utils/schemaCache');
-const { sendRoleNotification } = require('../utils/notifications');
+const { notifyWithdrawalDepartmentDecision } = require('../utils/activityNotifications');
 
 const router = express.Router();
 
@@ -330,10 +330,11 @@ router.post('/students/:id/withdrawal/approve', async (req, res) => {
       return res.status(400).json({ error: 'No department is configured for this user' });
     }
 
-    const statusClause =
-      approved && studentColumns.has('withdrawal_status')
+    const statusClause = !studentColumns.has('withdrawal_status')
+      ? ''
+      : approved
         ? ", withdrawal_status = 'academic_approved'"
-        : '';
+        : ", withdrawal_status = 'department_rejected'";
 
     const returningCols = [
       'student_id',
@@ -372,22 +373,7 @@ router.post('/students/:id/withdrawal/approve', async (req, res) => {
 
     const action = approved ? 'approved' : 'rejected';
 
-    if (approved) {
-      try {
-        const studentName =
-          studentColumns.has('full_name') && result.rows[0].full_name
-            ? result.rows[0].full_name
-            : `Student #${studentId}`;
-        await sendRoleNotification(
-          ['finance', 'admin'],
-          'Withdrawal Ready for Finance Review',
-          `${studentName} was academically approved for withdrawal. Please calculate final cost sharing and notify the student.`,
-          { type: 'finance_review_needed', student_id: String(studentId) }
-        );
-      } catch (notifErr) {
-        console.error('Failed to notify finance after withdrawal approval:', notifErr);
-      }
-    }
+    await notifyWithdrawalDepartmentDecision(studentId, approved);
 
     await auditLog(
       req,

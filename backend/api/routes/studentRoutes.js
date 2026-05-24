@@ -3,33 +3,11 @@ const pool = require('../config/db');
 const firebaseAdmin = require('../config/firebaseAdmin');
 const { verifyBearerIdentity } = require('../utils/firebaseIdentity');
 const { hasColumn, getColumns } = require('../utils/schemaCache');
-const { sendDepartmentHeadNotification } = require('../utils/notifications');
+const {
+  notifyWithdrawalRequested,
+  notifyWithdrawalCancelled,
+} = require('../utils/activityNotifications');
 const { fetchDepartmentCostConfig, calculateAnnualStudentDebt } = require('../utils/costSharingConfig');
-
-async function notifyDepartmentHead(studentId) {
-  try {
-    const studentRes = await pool.query(
-      `SELECT department,
-              COALESCE(full_name, student_number::text, 'A student') AS display_name
-       FROM public.students
-       WHERE student_id = $1
-       LIMIT 1`,
-      [studentId]
-    );
-    if (studentRes.rows.length === 0) return;
-
-    const { department, display_name: displayName } = studentRes.rows[0];
-
-    await sendDepartmentHeadNotification(
-      department,
-      'Withdrawal request',
-      `${displayName} has requested withdrawal. Please review credit hours and academic standing.`,
-      { type: 'withdrawal_request', student_id: String(studentId) }
-    );
-  } catch (error) {
-    console.error('Failed to notify Department Head:', error);
-  }
-}
 
 const router = express.Router();
 
@@ -291,8 +269,7 @@ router.post('/withdrawal/request', authenticateToken, async (req, res) => {
       [studentId]
     );
 
-    // Notify department head after status update
-    await notifyDepartmentHead(studentId);
+    await notifyWithdrawalRequested(studentId);
 
     return res.json({
       success: true,
@@ -345,6 +322,8 @@ router.delete('/withdrawal/request', authenticateToken, async (req, res) => {
       `UPDATE public.students SET ${setParts.join(', ')} WHERE student_id = $1`,
       [studentId]
     );
+
+    await notifyWithdrawalCancelled(studentId);
 
     return res.json({
       success: true,

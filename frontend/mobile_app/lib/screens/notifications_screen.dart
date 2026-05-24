@@ -52,7 +52,11 @@ class NotificationsScreenState extends State<NotificationsScreen> {
     if (haystack.contains('CLEARANCE') || haystack.contains('GRADUAT')) {
       return _ActivityCategory.clearance;
     }
-    if (haystack.contains('SYSTEM')) {
+    if (type.contains('USER_') ||
+        type.contains('STUDENT_CREATED') ||
+        type.contains('STUDENT_DELETED') ||
+        haystack.contains('ACCOUNT') ||
+        haystack.contains('SYSTEM')) {
       return _ActivityCategory.system;
     }
     return _ActivityCategory.other;

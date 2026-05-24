@@ -32,7 +32,13 @@ export function getActivityCategory(notification: Notification): ActivityCategor
   if (type.includes('CLEARANCE') || haystack.includes('CLEARANCE') || haystack.includes('GRADUAT')) {
     return 'clearance'
   }
-  if (type.includes('SYSTEM') || haystack.includes('SYSTEM')) {
+  if (
+    type.includes('USER_') ||
+    type.includes('STUDENT_CREATED') ||
+    type.includes('STUDENT_DELETED') ||
+    haystack.includes('ACCOUNT') ||
+    haystack.includes('SYSTEM')
+  ) {
     return 'system'
   }
   return 'other'

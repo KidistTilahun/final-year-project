@@ -3,6 +3,13 @@ const pool = require('../config/db');
 const firebaseAdmin = require('../config/firebaseAdmin');
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { sendPaymentNotification } = require('../utils/notifications');
+const {
+  notifyAdminUserCreated,
+  notifyAdminUserUpdated,
+  notifyAdminUserDeleted,
+  notifyStudentCreated,
+  notifyStudentDeleted,
+} = require('../utils/activityNotifications');
 const { roundMoney, safeBalance } = require('../utils/money');
 const { auditLog } = require('../utils/auditLog');
 const { createFirebaseUserWithReset } = require('../utils/securePassword');
@@ -70,7 +77,11 @@ router.put('/users/:id', authenticateRequest, requireRoles(['admin']), async (re
     const query = `UPDATE public.users SET ${updateFields.join(', ')}, updated_at = NOW() WHERE user_id = $${values.length} RETURNING user_id, email, role, department, updated_at`;
     const result = await pool.query(query, values);
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
-    res.json({ success: true, user: result.rows[0] });
+
+    const updated = result.rows[0];
+    await notifyAdminUserUpdated(updated.user_id, updated.email, updated.role);
+
+    res.json({ success: true, user: updated });
   } catch (error) {
     console.error('Failed to update admin user:', error);
     res.status(500).json({ error: 'Failed to update admin user' });
@@ -86,6 +97,8 @@ router.delete('/users/:id', authenticateRequest, requireRoles(['admin']), async 
     if (userRes.rows.length === 0) return res.status(404).json({ error: 'User not found' });
 
     const user = userRes.rows[0];
+
+    await notifyAdminUserDeleted(user.user_id, user.email);
 
     // Soft delete by updating deleted_at
     await pool.query('UPDATE public.users SET deleted_at = NOW() WHERE user_id = $1', [id]);
@@ -450,6 +463,12 @@ router.post('/users', authenticateRequest, requireRoles(['admin']), async (req, 
       { type: 'user', id: insertResult.rows[0].user_id },
       null,
       insertResult.rows[0]
+    );
+
+    await notifyAdminUserCreated(
+      insertResult.rows[0].user_id,
+      insertResult.rows[0].email,
+      insertResult.rows[0].role
     );
 
     res.status(201).json({
@@ -1353,6 +1372,8 @@ router.post('/students', async (req, res) => {
       studentResult.rows[0],
       { email, student_number }
     );
+
+    await notifyStudentCreated(studentResult.rows[0].student_id, email);
 
     res.status(201).json({
       success: true,
@@ -2923,6 +2944,11 @@ router.delete('/students/:id', async (req, res) => {
 
     const student = studentResult.rows[0];
     const userId = student.user_id;
+
+    await notifyStudentDeleted(
+      userId,
+      student.full_name || student.student_number || 'Student'
+    );
 
     // Soft delete student
     await client.query('UPDATE public.students SET deleted_at = NOW() WHERE student_id = $1', [id]);
