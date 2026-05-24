@@ -1657,11 +1657,12 @@ router.post('/students/:id/withdrawal/finance-approve', async (req, res) => {
       return res.status(400).json({ error: 'Invalid student id' });
     }
 
-    // Ensure finance_withdrawal_approved column exists
-    await pool.query(`
-      ALTER TABLE public.students
-      ADD COLUMN IF NOT EXISTS finance_withdrawal_approved BOOLEAN DEFAULT NULL
-    `);
+    // Ensure finance_withdrawal_approved column exists (Supabase may expose students as a view)
+    const studentsWriteTable = await resolveWriteTable(pool, 'students', RAW_TABLES);
+    await pool.query(
+      `ALTER TABLE public.${studentsWriteTable}
+       ADD COLUMN IF NOT EXISTS finance_withdrawal_approved BOOLEAN DEFAULT NULL`
+    ).catch(() => {});
 
     const studentCols = await getAvailableColumns('students', [
       'full_name', 'department_withdrawal_approved', 'withdrawal_status',
@@ -1726,7 +1727,7 @@ router.post('/students/:id/withdrawal/finance-approve', async (req, res) => {
     }
 
     await pool.query(
-      `UPDATE public.students SET ${setParts.join(', ')} WHERE student_id = $1`,
+      `UPDATE public.${studentsWriteTable} SET ${setParts.join(', ')} WHERE student_id = $1`,
       [studentId]
     );
 
@@ -1776,8 +1777,16 @@ router.post('/students/:id/withdrawal/finance-approve', async (req, res) => {
       message: `Finance approval granted for ${student.full_name || 'student'}. Registrar can now finalize.`,
     });
   } catch (error) {
-    console.error('Finance withdrawal approval error:', error);
-    res.status(500).json({ error: 'Failed to approve withdrawal' });
+    console.error('Finance withdrawal approval error:', {
+      message: error?.message,
+      code: error?.code,
+      detail: error?.detail,
+      hint: error?.hint,
+      table: error?.table,
+      column: error?.column,
+      constraint: error?.constraint,
+    });
+    res.status(500).json({ error: 'Failed to approve withdrawal', detail: error?.detail || error?.message });
   }
 });
 
