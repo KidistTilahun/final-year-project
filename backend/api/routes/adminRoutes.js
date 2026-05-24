@@ -2592,17 +2592,34 @@ app.post('/api/admin/debt/reconcile', async (req, res) => {
 });
 
   // After reconciling all students, refresh debt calculations for all users
-  const allStudentsQuery = await pool.query('SELECT student_id FROM public.students');
-  const allStudentIds = allStudentsQuery.rows.map(row => Number(row.student_id));
-  
-  // Process in batches to avoid overwhelming the system
-  const BATCH_SIZE = 100;
-  for (let i = 0; i < allStudentIds.length; i += BATCH_SIZE) {
-    const batch = allStudentIds.slice(i, i + BATCH_SIZE);
-    await Promise.all(batch.map(studentId => 
-      syncStudentDebtFromDepartmentConfig(pool, studentId)
-    ));
-  }
+  // Wrap it in an Express route handler marked as 'async'
+  router.post('/sync-debts', async (req, res) => {
+    try {
+      const allStudentsQuery = await pool.query('SELECT student_id FROM public.students');
+      const allStudentIds = allStudentsQuery.rows.map(row => Number(row.student_id));
+
+      // Process in batches to avoid overwhelming the system
+      const BATCH_SIZE = 100;
+      for (let i = 0; i < allStudentIds.length; i += BATCH_SIZE) {
+        const batch = allStudentIds.slice(i, i + BATCH_SIZE);
+        await Promise.all(batch.map(studentId =>
+          syncStudentDebtFromDepartmentConfig(pool, studentId)
+        ));
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: `Successfully synced ${allStudentIds.length} students in batches.`
+      });
+
+    } catch (error) {
+      console.error('Batch sync failed:', error);
+      return res.status(500).json({
+        success: false,
+        error: 'Internal server error during batch synchronization.'
+      });
+    }
+  });
 
 
 // GET /api/admin/database/health — lightweight DB health monitoring
