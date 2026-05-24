@@ -6,29 +6,43 @@ const { CACHE_KEYS, cacheGet, cacheSet, cacheDel } = require('../utils/cache');
 
 const router = express.Router();
 
+// Supabase may expose fayda_config as a view backed by _fayda_config_data.
+// Detect once per process lifetime and route writes to the raw table.
+let _faydaWriteTable = null;
+
+async function resolveFaydaWriteTable() {
+  if (_faydaWriteTable) return _faydaWriteTable;
+  const result = await pool.query(
+    `SELECT relkind FROM pg_class
+     JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+     WHERE pg_namespace.nspname = 'public' AND pg_class.relname = 'fayda_config'`
+  );
+  _faydaWriteTable = result.rows[0]?.relkind === 'v' ? '_fayda_config_data' : 'fayda_config';
+  return _faydaWriteTable;
+}
+
 async function ensureFaydaConfigTable(client) {
-  await client.query(`
-    CREATE TABLE IF NOT EXISTS public.fayda_config (
-      id SERIAL PRIMARY KEY,
-      api_endpoint VARCHAR(255) NOT NULL,
-      api_key VARCHAR(255) NOT NULL,
-      institution_code VARCHAR(50) NOT NULL,
-      last_sync TIMESTAMP,
-      created_at TIMESTAMP DEFAULT NOW(),
-      updated_at TIMESTAMP DEFAULT NOW()
-    )
-  `);
+  // Create the table only when fayda_config is a real table (not a Supabase view)
+  const writeTable = await resolveFaydaWriteTable();
 
-  await client.query(
-    'ALTER TABLE public.fayda_config DROP CONSTRAINT IF EXISTS uq_fayda_config_institution_code'
-  );
+  if (writeTable === 'fayda_config') {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS public.fayda_config (
+        id SERIAL PRIMARY KEY,
+        api_endpoint VARCHAR(255) NOT NULL,
+        api_key VARCHAR(255) NOT NULL DEFAULT 'YOUR_FAYDA_API_KEY',
+        institution_code VARCHAR(50) NOT NULL,
+        last_sync TIMESTAMP,
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW(),
+        CONSTRAINT uq_fayda_config_institution_code UNIQUE (institution_code)
+      )
+    `);
+  }
 
+  // Seed a default row if none exists — use the write table directly
   await client.query(
-    'ALTER TABLE public.fayda_config ADD CONSTRAINT uq_fayda_config_institution_code UNIQUE (institution_code)'
-  );
-
-  await client.query(
-    `INSERT INTO public.fayda_config (api_endpoint, api_key, institution_code)
+    `INSERT INTO public.${writeTable} (api_endpoint, api_key, institution_code)
      VALUES ($1, $2, $3)
      ON CONFLICT (institution_code) DO NOTHING`,
     ['https://fayda.moe.gov.et/api/v1', 'YOUR_FAYDA_API_KEY', 'HU001']
@@ -85,14 +99,15 @@ router.put('/config', async (req, res) => {
     const client = await pool.connect();
     try {
       await ensureFaydaConfigTable(client);
+      const writeTable = await resolveFaydaWriteTable();
 
       const result = await client.query(
-        `UPDATE public.fayda_config
+        `UPDATE public.${writeTable}
          SET api_endpoint = $1,
              institution_code = $2,
              updated_at = NOW()
          WHERE id = (
-           SELECT id FROM public.fayda_config
+           SELECT id FROM public.${writeTable}
            ORDER BY id DESC
            LIMIT 1
          )
@@ -130,9 +145,10 @@ router.post('/sync', async (req, res) => {
     const client = await pool.connect();
     try {
       await ensureFaydaConfigTable(client);
+      const writeTable = await resolveFaydaWriteTable();
 
       const configResult = await client.query(
-        'SELECT api_endpoint, api_key, institution_code FROM public.fayda_config ORDER BY id DESC LIMIT 1'
+        `SELECT api_endpoint, api_key, institution_code FROM public.${writeTable} ORDER BY id DESC LIMIT 1`
       );
 
       if (configResult.rows.length === 0) {
@@ -145,11 +161,11 @@ router.post('/sync', async (req, res) => {
 
       const now = new Date();
       await client.query(
-        `UPDATE public.fayda_config
+        `UPDATE public.${writeTable}
          SET last_sync = $1,
              updated_at = NOW()
          WHERE id = (
-           SELECT id FROM public.fayda_config
+           SELECT id FROM public.${writeTable}
            ORDER BY id DESC
            LIMIT 1
          )`,
