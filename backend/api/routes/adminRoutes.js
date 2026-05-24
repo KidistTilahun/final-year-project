@@ -2603,7 +2603,7 @@ app.post('/api/admin/debt/reconcile', async (req, res) => {
       syncStudentDebtFromDepartmentConfig(pool, studentId)
     ));
   }
-});
+
 
 // GET /api/admin/database/health — lightweight DB health monitoring
 router.get('/database/health', async (req, res) => {
@@ -2910,6 +2910,21 @@ router.post('/payments/:id/approve', async (req, res) => {
     }
     console.error('Approve payment error:', error);
     res.status(500).json({ error: 'Failed to approve payment' });
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+});
+
+// GET /api/admin/database/health — lightweight DB health monitoring
+router.get('/database/health', async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('SELECT 1');
+    res.status(200).send('OK');
+  } catch (err) {
+    res.status(500).send('DB is down');
   } finally {
     if (client) {
       client.release();
