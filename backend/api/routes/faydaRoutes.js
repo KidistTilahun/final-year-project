@@ -8,19 +8,33 @@ const { getColumns } = require('../utils/schemaCache');
 const router = express.Router();
 
 /**
+ * Resolves the physical table name for fayda_config.
+ * If it's a view, we must ALTER the backing data table.
+ */
+async function getFaydaTargetTable(client) {
+  const result = await client.query(
+    `SELECT relkind FROM pg_class
+     JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+     WHERE pg_namespace.nspname = 'public' AND pg_class.relname = 'fayda_config'`
+  );
+
+  if (result.rows.length > 0 && result.rows[0].relkind === 'v') {
+    return '_fayda_config_data';
+  }
+  return 'fayda_config';
+}
+
+/**
  * Ensures the fayda_config table exists and has a default row.
- * Extremely defensive to handle various schema states.
+ * Handles the view/table distinction for Supabase environments.
  */
 async function ensureFaydaConfig() {
   const client = await pool.connect();
   try {
-    // 1. Check if table exists
-    const tableCheck = await client.query(
-      "SELECT 1 FROM information_schema.tables WHERE table_name = 'fayda_config' AND table_schema = 'public'"
-    );
+    const targetTable = await getFaydaTargetTable(client);
 
-    if (tableCheck.rows.length === 0) {
-      // Create if missing
+    // 1. If it's a raw table, ensure it exists
+    if (targetTable === 'fayda_config') {
       await client.query(`
         CREATE TABLE IF NOT EXISTS public.fayda_config (
           id SERIAL PRIMARY KEY,
@@ -34,16 +48,17 @@ async function ensureFaydaConfig() {
         )
       `);
     } else {
-      // Ensure essential columns exist (in case of legacy table)
-      await client.query(`ALTER TABLE public.fayda_config ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`);
-      await client.query(`ALTER TABLE public.fayda_config ADD COLUMN IF NOT EXISTS api_key VARCHAR(255) NOT NULL DEFAULT 'YOUR_FAYDA_API_KEY'`);
+      // If it's a view, the _fayda_config_data table already exists (via master schema),
+      // but let's ensure modern columns are present on that backing table.
+      await client.query(`ALTER TABLE public._fayda_config_data ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`);
+      await client.query(`ALTER TABLE public._fayda_config_data ADD COLUMN IF NOT EXISTS api_key VARCHAR(255) NOT NULL DEFAULT 'YOUR_FAYDA_API_KEY'`);
     }
 
-    // 2. Seed default row if empty
-    const rowCheck = await client.query('SELECT 1 FROM public.fayda_config LIMIT 1');
+    // 2. Seed default row if empty (use the physical target)
+    const rowCheck = await client.query(`SELECT 1 FROM public.${targetTable} LIMIT 1`);
     if (rowCheck.rows.length === 0) {
       await client.query(
-        `INSERT INTO public.fayda_config (api_endpoint, institution_code, api_key)
+        `INSERT INTO public.${targetTable} (api_endpoint, institution_code, api_key)
          VALUES ($1, $2, $3)
          ON CONFLICT DO NOTHING`,
         ['https://fayda.moe.gov.et/api/v1', 'HU001', 'YOUR_FAYDA_API_KEY']
@@ -105,13 +120,14 @@ router.put('/config', async (req, res) => {
     }
 
     await ensureFaydaConfig();
+    const targetTable = await getFaydaTargetTable(pool);
 
     const result = await pool.query(
-      `UPDATE public.fayda_config
+      `UPDATE public.${targetTable}
        SET api_endpoint = $1,
            institution_code = $2,
            updated_at = NOW()
-       WHERE id = (SELECT id FROM public.fayda_config ORDER BY id DESC LIMIT 1)
+       WHERE id = (SELECT id FROM public.${targetTable} ORDER BY id DESC LIMIT 1)
        RETURNING id, api_endpoint, institution_code, last_sync`,
       [apiEndpoint, institutionCode]
     );
@@ -143,8 +159,9 @@ router.put('/config', async (req, res) => {
 // POST /api/admin/fayda/sync — trigger manual sync
 router.post('/sync', async (req, res) => {
   try {
+    const targetTable = await getFaydaTargetTable(pool);
     const configResult = await pool.query(
-      `SELECT api_endpoint, api_key, institution_code FROM public.fayda_config ORDER BY id DESC LIMIT 1`
+      `SELECT api_endpoint, api_key, institution_code FROM public.${targetTable} ORDER BY id DESC LIMIT 1`
     );
 
     if (configResult.rows.length === 0) {
@@ -157,10 +174,10 @@ router.post('/sync', async (req, res) => {
 
     const now = new Date();
     await pool.query(
-      `UPDATE public.fayda_config
+      `UPDATE public.${targetTable}
        SET last_sync = $1,
            updated_at = NOW()
-       WHERE id = (SELECT id FROM public.fayda_config ORDER BY id DESC LIMIT 1)`,
+       WHERE id = (SELECT id FROM public.${targetTable} ORDER BY id DESC LIMIT 1)`,
       [now]
     );
 
