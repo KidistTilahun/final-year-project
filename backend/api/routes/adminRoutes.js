@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const firebaseAdmin = require('../config/firebaseAdmin');
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { sendPaymentNotification } = require('../utils/notifications');
+const { roundMoney, safeBalance } = require('../utils/money');
 const { auditLog } = require('../utils/auditLog');
 const { createFirebaseUserWithReset } = require('../utils/securePassword');
 const {
@@ -846,7 +847,7 @@ router.post('/graduates/:id/remind', async (req, res) => {
     }
 
     const delinquentCheck = await pool.query(
-      `SELECT s.student_id
+      `SELECT s.student_id, s.user_id, dr.current_balance
        FROM public.students s
        JOIN public.debt_records dr ON dr.student_id = s.student_id
        WHERE s.student_id = $1
@@ -862,16 +863,41 @@ router.post('/graduates/:id/remind', async (req, res) => {
       return res.status(404).json({ error: 'Student not found or already cleared' });
     }
 
-    console.log(`📤 REMINDER SENT via ${String(method).toUpperCase()}:`, {
-      student: student.full_name,
-      email: student.email,
-      method,
-      timestamp: new Date().toISOString(),
-    });
+    const delinquentRow = delinquentCheck.rows[0];
+    if (!delinquentRow.user_id) {
+      return res.status(404).json({ error: 'Student user account not found' });
+    }
+
+    const balance = roundMoney(safeBalance(delinquentRow.current_balance));
+    const balanceFormatted = new Intl.NumberFormat('en-ET', {
+      style: 'currency',
+      currency: 'ETB',
+      minimumFractionDigits: 2,
+    }).format(balance);
+
+    const delivery = await sendPaymentNotification(
+      delinquentRow.user_id,
+      'Payment reminder',
+      `Your outstanding graduate repayment balance is ${balanceFormatted}. Please pay as soon as possible.`,
+      {
+        type: 'GRADUATE_PAYMENT_REMINDER',
+        studentId: String(studentId),
+        outstandingBalance: String(balance),
+        channel: String(method),
+      }
+    );
+
+    if (!delivery?.stored) {
+      return res.status(500).json({
+        error: delivery?.reason === 'user_not_found'
+          ? 'Student user account could not receive notifications'
+          : 'Failed to store payment reminder',
+      });
+    }
 
     res.json({
       success: true,
-      message: `Reminder logged for ${student.full_name || 'the student'} via ${method}`,
+      message: `Payment reminder sent to ${student.full_name || 'the student'}`,
       studentName: student.full_name,
       method,
     });

@@ -4,6 +4,7 @@ import { Alert, Box, Button, CircularProgress, Paper, Stack, TextField, Typograp
 import { useNavigate } from 'react-router-dom'
 import { auth } from '../lib/firebase'
 import { getRoleHome, useAuth } from '../contexts/AuthContext'
+import { requestWebPushAndSync } from '../services/webPush'
 
 export default function Login() {
   const navigate = useNavigate()
@@ -25,7 +26,10 @@ export default function Login() {
     setError(null)
 
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password)
+      const credential = await signInWithEmailAndPassword(auth, email.trim(), password)
+      if (credential.user) {
+        void requestWebPushAndSync(credential.user)
+      }
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code
 

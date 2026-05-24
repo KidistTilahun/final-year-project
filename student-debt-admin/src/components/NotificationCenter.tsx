@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Badge,
@@ -24,13 +24,39 @@ import {
   ClearAll as ClearAllIcon,
 } from '@mui/icons-material'
 import { useNotifications } from '../contexts/NotificationContext'
+import { useAuth } from '../contexts/AuthContext'
 import { formatTimeAgo } from '../utils/notificationActivity'
+import {
+  getWebPushPermission,
+  requestWebPushAndSync,
+  type WebPushStatus,
+} from '../services/webPush'
 
 export default function NotificationCenter() {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const { notifications, unreadCount, markAsRead, markAllAsRead, deleteNotification, clearAll } = useNotifications()
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null)
+  const [pushStatus, setPushStatus] = useState<WebPushStatus>('default')
+  const [pushLoading, setPushLoading] = useState(false)
   const open = Boolean(anchorEl)
+
+  useEffect(() => {
+    if (open) {
+      setPushStatus(getWebPushPermission())
+    }
+  }, [open])
+
+  const handleEnablePush = async () => {
+    if (!user) return
+    setPushLoading(true)
+    try {
+      const status = await requestWebPushAndSync(user)
+      setPushStatus(status)
+    } finally {
+      setPushLoading(false)
+    }
+  }
 
   const handleClick = (event: React.MouseEvent<HTMLElement>) => {
     setAnchorEl(event.currentTarget)
@@ -107,6 +133,32 @@ export default function NotificationCenter() {
           )}
         </Box>
         <Divider />
+
+        {pushStatus === 'default' && user && (
+          <Box sx={{ px: 2, py: 1.5, bgcolor: 'rgba(37, 99, 235, 0.06)' }}>
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+              Enable browser notifications to get alerts outside this tab.
+            </Typography>
+            <Button
+              fullWidth
+              size="small"
+              variant="contained"
+              disabled={pushLoading}
+              onClick={handleEnablePush}
+              sx={{ textTransform: 'none', fontWeight: 600 }}
+            >
+              {pushLoading ? 'Enabling…' : 'Enable push notifications'}
+            </Button>
+          </Box>
+        )}
+
+        {pushStatus === 'denied' && (
+          <Box sx={{ px: 2, py: 1.5 }}>
+            <Typography variant="caption" color="text.secondary">
+              Push notifications are blocked in your browser settings. In-app notifications still work.
+            </Typography>
+          </Box>
+        )}
 
         {notifications.length === 0 ? (
           <Box sx={{ p: 4, textAlign: 'center' }}>

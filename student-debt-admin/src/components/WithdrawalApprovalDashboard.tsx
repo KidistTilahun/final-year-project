@@ -414,7 +414,7 @@ export default function WithdrawalApprovalDashboard() {
     } catch (e: any) {
       setSnackbar({
         open: true,
-        message: e?.response?.data?.error || 'Failed to send notification',
+        message: e?.response?.data?.error || 'Failed to send payment reminder',
         severity: 'error',
       })
     } finally {

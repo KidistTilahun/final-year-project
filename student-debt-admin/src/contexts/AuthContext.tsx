@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth'
 import { auth } from '../lib/firebase'
 import api, { setAuthToken } from '../services/api'
+import { syncWebFcmTokenIfGranted } from '../services/webPush'
 
 export type UserRole = 'student' | 'finance' | 'registrar' | 'department_head' | 'admin'
 
@@ -73,31 +74,6 @@ async function fetchUserProfile(idToken: string): Promise<UserProfile> {
   return response.data.user
 }
 
-/** Sync FCM token so web admin/finance/registrar get push + same in-app feed as mobile. */
-async function registerWebFcmToken(firebaseUser: User) {
-  try {
-    const idToken = await firebaseUser.getIdToken()
-    const { getMessaging, getToken, isSupported } = await import('firebase/messaging')
-    if (!(await isSupported())) return
-
-    const messaging = getMessaging()
-    const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY as string | undefined
-    const fcmToken = vapidKey
-      ? await getToken(messaging, { vapidKey })
-      : await getToken(messaging).catch(() => null)
-
-    if (!fcmToken) return
-
-    await api.post(
-      '/api/user/fcm-token',
-      { fcmToken },
-      { headers: { Authorization: `Bearer ${idToken}` } }
-    )
-  } catch {
-    // In-app polling still delivers notifications when push is unavailable.
-  }
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
@@ -162,7 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setDepartment(currentProfile?.department || null)
           setIsAdmin(resolvedRole !== 'student')
           setProfileReady(true)
-          void registerWebFcmToken(currentUser)
+          void syncWebFcmTokenIfGranted(currentUser)
         } catch (error) {
           const message =
             (error as { response?: { data?: { error?: string } } })?.response?.data?.error

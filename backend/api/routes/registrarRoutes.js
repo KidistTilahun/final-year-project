@@ -1,9 +1,15 @@
 const express = require('express');
 const pool = require('../config/db');
+const RAW_TABLES = pool.RAW_TABLES || {};
 const { authenticateRequest, requireRoles } = require('../middleware/auth');
 const { sendPaymentNotification, sendRoleNotification } = require('../utils/notifications');
 const { getColumns } = require('../utils/schemaCache');
-const { fetchDepartmentCostConfig } = require('../utils/costSharingConfig');
+const {
+  fetchDepartmentCostConfig,
+  fetchLatestDepartmentCostConfig,
+  resolveAcademicYearForStudent,
+  resolveWriteTable,
+} = require('../utils/costSharingConfig');
 const { roundMoney, safeBalance, MAX_MONEY_ETB } = require('../utils/money');
 
 const router = express.Router();
@@ -39,6 +45,81 @@ function computeDaysBetween(startDate, endDate) {
   }
   const diffMs = Math.max(0, end.getTime() - start.getTime());
   return Math.max(1, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+}
+
+async function upsertFinalSettlementDebt({
+  debtCols,
+  studentId,
+  finalBalance,
+  selectedAcademicYear,
+}) {
+  const debtTable = await resolveWriteTable(pool, 'debt_records', RAW_TABLES);
+  const existingDebtRes = await pool.query(
+    `SELECT debt_id
+     FROM public.debt_records
+     WHERE student_id = $1
+     ORDER BY debt_id DESC
+     LIMIT 1`,
+    [studentId]
+  );
+
+  if (existingDebtRes.rows.length > 0) {
+    const debtId = existingDebtRes.rows[0].debt_id;
+    const setClauses = [];
+    const params = [];
+    let paramIdx = 1;
+
+    if (debtCols.has('initial_amount')) {
+      setClauses.push(`initial_amount = $${paramIdx++}`);
+      params.push(finalBalance);
+    }
+    setClauses.push(`current_balance = $${paramIdx++}`);
+    params.push(finalBalance);
+    setClauses.push('is_final_settlement = TRUE');
+
+    if (debtCols.has('academic_year') && selectedAcademicYear) {
+      setClauses.push(`academic_year = COALESCE($${paramIdx++}, academic_year)`);
+      params.push(selectedAcademicYear);
+    }
+    if (debtCols.has('updated_at')) {
+      setClauses.push('updated_at = NOW()');
+    } else if (debtCols.has('last_updated')) {
+      setClauses.push('last_updated = NOW()');
+    }
+
+    params.push(debtId);
+    await pool.query(
+      `UPDATE public.${debtTable}
+       SET ${setClauses.join(', ')}
+       WHERE debt_id = $${paramIdx}`,
+      params
+    );
+    return;
+  }
+
+  const insertColumns = ['student_id'];
+  const insertValues = [studentId];
+  const addDebtColumn = (col, val) => {
+    if (debtCols.has(col)) {
+      insertColumns.push(col);
+      insertValues.push(val);
+    }
+  };
+
+  addDebtColumn('initial_amount', finalBalance);
+  addDebtColumn('current_balance', finalBalance);
+  addDebtColumn('academic_year', selectedAcademicYear);
+  addDebtColumn('is_final_settlement', true);
+  addDebtColumn('created_at', new Date());
+  addDebtColumn('updated_at', new Date());
+  addDebtColumn('last_updated', new Date());
+
+  const placeholders = insertValues.map((_, idx) => `$${idx + 1}`).join(', ');
+  await pool.query(
+    `INSERT INTO public.${debtTable} (${insertColumns.join(', ')})
+     VALUES (${placeholders})`,
+    insertValues
+  );
 }
 
 async function calculateFinalWithdrawalSettlement(studentId) {
@@ -121,23 +202,67 @@ async function calculateFinalWithdrawalSettlement(studentId) {
   let tuitionCostPerYear = 0;
   let boardingCostPerYear = 0;
   let foodCostPerMonth = 0;
-  let selectedAcademicYear = student.academic_year || null;
+  let settlementSource = 'prorated';
+  const academicYear = await resolveAcademicYearForStudent(
+    pool,
+    studentId,
+    student.academic_year
+  );
+  let selectedAcademicYear = academicYear;
 
-  const resolved = await fetchDepartmentCostConfig(pool, {
+  let resolved = await fetchDepartmentCostConfig(pool, {
     department: student.department,
     campus: student.campus,
-    academicYear: student.academic_year,
+    academicYear,
   });
+
+  if (!resolved.config) {
+    resolved = await fetchLatestDepartmentCostConfig(pool, {
+      department: student.department,
+      campus: student.campus,
+    });
+  }
 
   if (resolved.config) {
     tuitionCostPerYear = resolved.config.tuitionCostPerYear;
     boardingCostPerYear = resolved.config.boardingCostPerYear;
     foodCostPerMonth = resolved.config.foodCostPerMonth;
     selectedAcademicYear = resolved.config.academicYear || selectedAcademicYear;
-  } else if (student.department) {
-    throw new Error(
-      `No cost-sharing configuration for department "${student.department}" (${student.academic_year || 'no academic year'})`
+    settlementSource = resolved.source || 'prorated';
+  } else {
+    const existingDebtRes = await pool.query(
+      `SELECT debt_id, current_balance, initial_amount
+       FROM public.debt_records
+       WHERE student_id = $1
+       ORDER BY debt_id DESC
+       LIMIT 1`,
+      [studentId]
     );
+
+    if (existingDebtRes.rows.length === 0) {
+      throw new Error(
+        `No cost-sharing configuration for department "${student.department || 'unknown'}". Add Semester Amounts for this department, then retry.`
+      );
+    }
+
+    const row = existingDebtRes.rows[0];
+    const existingBalance = roundMoney(
+      safeBalance(row.current_balance ?? row.initial_amount ?? 0)
+    );
+    settlementSource = 'existing_debt';
+
+    await upsertFinalSettlementDebt({
+      debtCols,
+      studentId,
+      finalBalance: existingBalance,
+      selectedAcademicYear,
+    });
+
+    return {
+      finalBalance: existingBalance,
+      source: settlementSource,
+      warning: 'Used existing debt balance; department cost configuration was not found.',
+    };
   }
 
   const tuitionSharePercent = Number(student.tuition_share_percent || 15);
@@ -148,63 +273,14 @@ async function calculateFinalWithdrawalSettlement(studentId) {
     Math.min(MAX_MONEY_ETB, proratedTuition + proratedBoarding + proratedFood)
   );
 
-  const existingDebtRes = await pool.query(
-    `SELECT debt_id
-     FROM public.debt_records
-     WHERE student_id = $1
-     ORDER BY debt_id DESC
-     LIMIT 1`,
-    [studentId]
-  );
+  await upsertFinalSettlementDebt({
+    debtCols,
+    studentId,
+    finalBalance,
+    selectedAcademicYear,
+  });
 
-  if (existingDebtRes.rows.length > 0) {
-    const setClauses = [
-      'initial_amount = $1',
-      'current_balance = $2',
-      'is_final_settlement = TRUE',
-    ];
-    if (debtCols.has('academic_year')) {
-      setClauses.push('academic_year = COALESCE($3, academic_year)');
-    }
-    if (debtCols.has('updated_at')) {
-      setClauses.push('updated_at = NOW()');
-    } else if (debtCols.has('last_updated')) {
-      setClauses.push('last_updated = NOW()');
-    }
-
-    await pool.query(
-      `UPDATE public.debt_records
-       SET ${setClauses.join(', ')}
-       WHERE debt_id = $4`,
-      [finalBalance, finalBalance, selectedAcademicYear, existingDebtRes.rows[0].debt_id]
-    );
-  } else {
-    const insertColumns = ['student_id'];
-    const insertValues = [studentId];
-    const addDebtColumn = (col, val) => {
-      if (debtCols.has(col)) {
-        insertColumns.push(col);
-        insertValues.push(val);
-      }
-    };
-
-    addDebtColumn('initial_amount', finalBalance);
-    addDebtColumn('current_balance', finalBalance);
-    addDebtColumn('academic_year', selectedAcademicYear);
-    addDebtColumn('is_final_settlement', true);
-    addDebtColumn('created_at', new Date());
-    addDebtColumn('updated_at', new Date());
-    addDebtColumn('last_updated', new Date());
-
-    const placeholders = insertValues.map((_, idx) => `$${idx + 1}`).join(', ');
-    await pool.query(
-      `INSERT INTO public.debt_records (${insertColumns.join(', ')})
-       VALUES (${placeholders})`,
-      insertValues
-    );
-  }
-
-  return { finalBalance, source: 'prorated' };
+  return { finalBalance, source: settlementSource };
 }
 
 async function validateClearanceAllowed(studentId) {
@@ -1698,6 +1774,28 @@ router.post('/students/:id/withdrawal/finance-approve', async (req, res) => {
   }
 });
 
+async function updateStudentWithdrawalStatementIssued(studentId, studentCols) {
+  if (!studentCols.has('withdrawal_status')) {
+    return;
+  }
+
+  const studentsTable = await resolveWriteTable(pool, 'students', RAW_TABLES);
+  const statusParts = ["withdrawal_status = 'final_statement_issued'"];
+  if (studentCols.has('final_statement_issued_at')) {
+    statusParts.push('final_statement_issued_at = NOW()');
+  }
+  if (studentCols.has('updated_at')) {
+    statusParts.push('updated_at = NOW()');
+  }
+
+  await pool.query(
+    `UPDATE public.${studentsTable}
+     SET ${statusParts.join(', ')}
+     WHERE student_id = $1`,
+    [studentId]
+  );
+}
+
 // POST /api/registrar/students/:id/withdrawal/notify-payment
 // Finance calculates settlement and notifies the student what they must pay
 router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
@@ -1717,18 +1815,10 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
     const settlement = await calculateFinalWithdrawalSettlement(studentId);
     const balance = Number(settlement.finalBalance || 0);
 
-    if (studentCols.has('withdrawal_status')) {
-      const statusParts = ["withdrawal_status = 'final_statement_issued'"];
-      if (studentCols.has('final_statement_issued_at')) {
-        statusParts.push('final_statement_issued_at = NOW()');
-      }
-      if (studentCols.has('updated_at')) {
-        statusParts.push('updated_at = NOW()');
-      }
-      await pool.query(
-        `UPDATE public.students SET ${statusParts.join(', ')} WHERE student_id = $1`,
-        [studentId]
-      );
+    try {
+      await updateStudentWithdrawalStatementIssued(studentId, studentCols);
+    } catch (statusErr) {
+      console.warn('Withdrawal status update skipped:', statusErr.message);
     }
 
     const studentRes = await pool.query(
@@ -1765,7 +1855,7 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
       minimumFractionDigits: 2,
     }).format(balance);
 
-    await sendPaymentNotification(
+    const delivery = await sendPaymentNotification(
       userRes.rows[0].user_id,
       balance > 0 ? 'Withdrawal settlement issued' : 'Withdrawal settlement complete',
       balance > 0
@@ -1779,15 +1869,29 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
       }
     );
 
+    if (!delivery?.stored) {
+      return res.status(500).json({
+        error: delivery?.reason === 'user_not_found'
+          ? 'Student user account could not receive notifications'
+          : 'Failed to store notification for student',
+        settlement,
+        outstandingBalance: balance,
+      });
+    }
+
     res.json({
       success: true,
       message: `Settlement notification sent to ${name}`,
       outstandingBalance: balance,
       settlement,
+      warning: settlement.warning || null,
     });
   } catch (error) {
     console.error('Withdrawal payment notification error:', error);
-    res.status(500).json({ error: 'Failed to send payment reminder' });
+    const message = error?.message || 'Failed to send payment reminder';
+    const isClientError =
+      /invalid student|not found|configuration|cost-sharing/i.test(message);
+    res.status(isClientError ? 400 : 500).json({ error: message });
   }
 });
 

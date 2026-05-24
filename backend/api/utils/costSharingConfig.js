@@ -228,11 +228,128 @@ function calculateAnnualStudentDebt(config, tuitionSharePercent, foodMonthsPerYe
   );
 }
 
+function currentAcademicYearLabel() {
+  const y = new Date().getFullYear();
+  return `${y}/${y + 1}`;
+}
+
+/**
+ * Resolve academic year from contract, latest debt row, or current year label.
+ */
+async function resolveAcademicYearForStudent(pool, studentId, contractYear) {
+  const fromContract = String(contractYear || '').trim();
+  if (fromContract) return fromContract;
+
+  try {
+    const debtRes = await pool.query(
+      `SELECT academic_year
+       FROM public.debt_records
+       WHERE student_id = $1
+         AND academic_year IS NOT NULL
+         AND TRIM(academic_year::text) <> ''
+       ORDER BY debt_id DESC
+       LIMIT 1`,
+      [studentId]
+    );
+    const fromDebt = String(debtRes.rows[0]?.academic_year || '').trim();
+    if (fromDebt) return fromDebt;
+  } catch {
+    // debt_records may be a view without academic_year
+  }
+
+  return currentAcademicYearLabel();
+}
+
+/**
+ * Latest department template when academic year on the student is unknown.
+ */
+async function fetchLatestDepartmentCostConfig(pool, { department, campus }) {
+  const deptKey = normalizeDepartmentKey(department);
+  const campusNorm = normalizeCampus(campus);
+  if (!deptKey) {
+    return { config: null, source: null, reason: 'missing_department' };
+  }
+
+  const hasSemesterTable = (
+    await pool.query(`SELECT to_regclass('public.semester_amounts') AS table_name`)
+  ).rows[0]?.table_name;
+
+  if (hasSemesterTable) {
+    const row = await pool.query(
+      `SELECT academic_year, campus, program_type,
+              tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
+              health_insurance_fee, other_fees
+       FROM public.semester_amounts
+       WHERE LOWER(TRIM(program_type)) = $1
+         AND LOWER(TRIM(COALESCE(campus, 'Main Campus'))) = LOWER($2)
+       ORDER BY effective_from DESC NULLS LAST, id DESC
+       LIMIT 1`,
+      [deptKey, campusNorm]
+    );
+    if (row.rows.length > 0) {
+      return { config: mapSemesterRow(row.rows[0]), source: 'semester_amounts' };
+    }
+
+    const deptOnly = await pool.query(
+      `SELECT academic_year, campus, program_type,
+              tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month,
+              health_insurance_fee, other_fees
+       FROM public.semester_amounts
+       WHERE LOWER(TRIM(program_type)) = $1
+       ORDER BY effective_from DESC NULLS LAST, id DESC
+       LIMIT 1`,
+      [deptKey]
+    );
+    if (deptOnly.rows.length > 0) {
+      return { config: mapSemesterRow(deptOnly.rows[0]), source: 'semester_amounts' };
+    }
+  }
+
+  const hasCostShares = (
+    await pool.query(`SELECT to_regclass('public.cost_shares') AS table_name`)
+  ).rows[0]?.table_name;
+
+  if (hasCostShares) {
+    const row = await pool.query(
+      `SELECT program, academic_year, campus,
+              tuition_cost_per_year, boarding_cost_per_year, food_cost_per_month
+       FROM public.cost_shares
+       WHERE LOWER(TRIM(program)) = $1
+       ORDER BY academic_year DESC NULLS LAST
+       LIMIT 1`,
+      [deptKey]
+    );
+    if (row.rows.length > 0) {
+      return { config: mapCostShareRow(row.rows[0]), source: 'cost_shares' };
+    }
+  }
+
+  return { config: null, source: null, reason: 'no_department_config' };
+}
+
+async function resolveWriteTable(pool, logicalName, rawMap = {}) {
+  const raw = rawMap[logicalName];
+  if (!raw) return logicalName;
+
+  const result = await pool.query(
+    `SELECT c.relkind
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relname = $1`,
+    [logicalName]
+  );
+
+  return result.rows[0]?.relkind === 'v' ? raw : logicalName;
+}
+
 module.exports = {
   FOOD_MONTHS_PER_YEAR,
   normalizeCampus,
   normalizeDepartmentKey,
   resolveDepartmentCostConfig,
   fetchDepartmentCostConfig,
+  fetchLatestDepartmentCostConfig,
+  resolveAcademicYearForStudent,
+  resolveWriteTable,
   calculateAnnualStudentDebt,
 };
