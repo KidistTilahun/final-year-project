@@ -106,9 +106,7 @@ const db = {
     students: '_students_data',
     debt_records: '_debt_records_data',
     notifications: '_notifications_data',
-    semester_amounts: '_semester_amounts_data',
-    fayda_config: '_fayda_config_data',
-    cost_shares: '_cost_shares_data'
+    semester_amounts: 'hu_semester_amounts' // Renamed in master schema
   }
 };
 

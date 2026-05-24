@@ -115,4 +115,4 @@ The complete schema is in `backend/database/complete_schema.sql`. It creates:
 | `cost_shares` | Cost config by program and year |
 | `semester_amounts` | Per-semester amounts by campus and program type. On Supabase this is exposed as a view; the backing table is `_semester_amounts_data`. The API detects this automatically and routes writes to the correct table. |
 | `app_notifications` | In-app push notifications (renamed from `notifications` to avoid collision with Supabase's built-in realtime view) |
-| `fayda_config` | National ID integration config |
+| `fayda_config` | National ID integration config. On Supabase this may be exposed as a view; the backing table is `_fayda_config_data`. The API detects this automatically and routes all writes (config updates and sync) to the correct table. |
