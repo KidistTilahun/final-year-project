@@ -50,19 +50,24 @@ async function ensureFaydaConfigTable(dbClient) {
         institution_code VARCHAR(50) NOT NULL UNIQUE,
         last_sync TIMESTAMP WITHOUT TIME ZONE,
         created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-        deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
+        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
       )
     `);
   }
 
-  // Seed a default row if none exists
-  await dbClient.query(
-    `INSERT INTO public.${writeTable} (api_endpoint, api_key, institution_code)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (institution_code) DO NOTHING`,
-    ['https://fayda.moe.gov.et/api/v1', 'YOUR_FAYDA_API_KEY', 'HU001']
+  // Seed a default row only if the table is completely empty.
+  // Avoids ON CONFLICT which requires a named constraint that may not exist
+  // on the Supabase backing table (_fayda_config_data).
+  const existing = await dbClient.query(
+    `SELECT 1 FROM public.${writeTable} LIMIT 1`
   );
+  if (existing.rows.length === 0) {
+    await dbClient.query(
+      `INSERT INTO public.${writeTable} (api_endpoint, api_key, institution_code)
+       VALUES ($1, $2, $3)`,
+      ['https://fayda.moe.gov.et/api/v1', 'YOUR_FAYDA_API_KEY', 'HU001']
+    );
+  }
 }
 
 router.use(authenticateRequest, requireRoles(['admin', 'finance']));
@@ -80,11 +85,10 @@ router.get('/config', async (req, res) => {
       await ensureFaydaConfigTable(client);
       const writeTable = await resolveFaydaWriteTable(client);
 
-      // Query from writeTable directly to ensure we get the latest row regardless of soft-delete state for this check
+      // Query from writeTable directly to ensure we get the latest row
       const result = await client.query(
         `SELECT id, api_endpoint, institution_code, last_sync
          FROM public.${writeTable}
-         WHERE deleted_at IS NULL
          ORDER BY id DESC
          LIMIT 1`
       );
@@ -130,7 +134,6 @@ router.put('/config', async (req, res) => {
              updated_at = NOW()
          WHERE id = (
            SELECT id FROM public.${writeTable}
-           WHERE deleted_at IS NULL
            ORDER BY id DESC
            LIMIT 1
          )
@@ -171,7 +174,7 @@ router.post('/sync', async (req, res) => {
       const writeTable = await resolveFaydaWriteTable(client);
 
       const configResult = await client.query(
-        `SELECT api_endpoint, api_key, institution_code FROM public.${writeTable} WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1`
+        `SELECT api_endpoint, api_key, institution_code FROM public.${writeTable} ORDER BY id DESC LIMIT 1`
       );
 
       if (configResult.rows.length === 0) {
@@ -189,7 +192,6 @@ router.post('/sync', async (req, res) => {
              updated_at = NOW()
          WHERE id = (
            SELECT id FROM public.${writeTable}
-           WHERE deleted_at IS NULL
            ORDER BY id DESC
            LIMIT 1
          )`,
