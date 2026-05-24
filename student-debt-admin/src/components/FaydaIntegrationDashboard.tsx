@@ -42,7 +42,6 @@ export default function FaydaIntegrationDashboard() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  // true = config exists in DB; false = not yet saved (new setup)
   const [configExists, setConfigExists] = useState(false);
   const [snackbar, setSnackbar] = useState<{
     open: boolean;
@@ -61,7 +60,6 @@ export default function FaydaIntegrationDashboard() {
       setConfigExists(true);
     } catch (err: any) {
       if (err?.response?.status === 404) {
-        // No config row yet — show the default form so admin can save one
         setConfig(DEFAULT_CONFIG);
         setConfigExists(false);
       } else {
@@ -103,9 +101,7 @@ export default function FaydaIntegrationDashboard() {
   const handleSync = async () => {
     setSyncing(true);
     try {
-      const res = await api.post<{ message?: string; details?: Record<string, unknown> }>(
-        '/api/admin/fayda/sync'
-      );
+      const res = await api.post<{ message?: string }>('/api/admin/fayda/sync');
       showSnack(`Sync completed — ${res.data?.message || 'Success'}`);
       await loadConfig();
     } catch (err: any) {
@@ -118,17 +114,17 @@ export default function FaydaIntegrationDashboard() {
   return (
     <Box sx={{ p: { xs: 2, md: 3 }, maxWidth: 900 }}>
       {/* Header */}
-      <Stack direction="row" alignItems="center" spacing={1.5} sx={{ mb: 0.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 0.5 }}>
         <HubIcon sx={{ color: '#2563eb', fontSize: 32 }} />
         <Box>
-          <Typography variant="h4" fontWeight={800}>
+          <Typography variant="h4" sx={{ fontWeight: 800 }}>
             Fayda Integration
           </Typography>
           <Typography variant="body2" color="text.secondary">
             National ID verification — Ministry of Education API
           </Typography>
         </Box>
-      </Stack>
+      </Box>
 
       <Divider sx={{ my: 2.5 }} />
 
@@ -139,7 +135,6 @@ export default function FaydaIntegrationDashboard() {
         </Box>
       ) : (
         <>
-          {/* Not-yet-configured notice */}
           {!configExists && (
             <Alert severity="info" sx={{ mb: 2.5 }}>
               No Fayda configuration found. Fill in the fields below and click{' '}
@@ -148,11 +143,8 @@ export default function FaydaIntegrationDashboard() {
           )}
 
           {/* Config form */}
-          <Paper
-            elevation={0}
-            sx={{ p: 3, mb: 3, border: '1px solid #e7ebf2', borderRadius: 3 }}
-          >
-            <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 2 }}>
+          <Paper elevation={0} sx={{ p: 3, mb: 3, border: '1px solid #e7ebf2', borderRadius: 3 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 2 }}>
               API Settings
             </Typography>
 
@@ -178,7 +170,7 @@ export default function FaydaIntegrationDashboard() {
               />
             </Stack>
 
-            <Stack direction="row" spacing={1.5} sx={{ mt: 2.5 }} alignItems="center">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mt: 2.5, flexWrap: 'wrap' }}>
               <Button
                 variant="contained"
                 startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveIcon />}
@@ -210,13 +202,13 @@ export default function FaydaIntegrationDashboard() {
                   variant="outlined"
                 />
               )}
-            </Stack>
+            </Box>
           </Paper>
 
           {/* Sync status table */}
           <Paper elevation={0} sx={{ border: '1px solid #e7ebf2', borderRadius: 3 }}>
             <Box sx={{ px: 2.5, pt: 2, pb: 1 }}>
-              <Typography variant="subtitle1" fontWeight={700}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
                 Data Sync Status
               </Typography>
             </Box>
@@ -267,7 +259,10 @@ export default function FaydaIntegrationDashboard() {
         onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       >
-        <Alert severity={snackbar.severity} onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}>
+        <Alert
+          severity={snackbar.severity}
+          onClose={() => setSnackbar((prev) => ({ ...prev, open: false }))}
+        >
           {snackbar.message}
         </Alert>
       </Snackbar>
