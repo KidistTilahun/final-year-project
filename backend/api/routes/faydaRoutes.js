@@ -9,9 +9,10 @@ const router = express.Router();
 /**
  * Ensures the fayda_config table exists and has a default row.
  * Uses the table name defined in general_structure_db.sql.
+ * Fixed: Added missing api_key column which caused NOT NULL violations.
  */
 async function ensureFaydaConfig() {
-  // 1. Ensure table exists (backwards compatibility for non-master-schema runs)
+  // 1. Ensure table exists
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.fayda_config (
       id SERIAL PRIMARY KEY,
@@ -20,7 +21,8 @@ async function ensureFaydaConfig() {
       institution_code VARCHAR(50) NOT NULL UNIQUE,
       last_sync TIMESTAMP WITHOUT TIME ZONE,
       created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-      updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+      updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+      deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
     )
   `);
 
@@ -28,10 +30,10 @@ async function ensureFaydaConfig() {
   const check = await pool.query('SELECT 1 FROM public.fayda_config LIMIT 1');
   if (check.rows.length === 0) {
     await pool.query(
-      `INSERT INTO public.fayda_config (api_endpoint, institution_code)
-       VALUES ($1, $2)
+      `INSERT INTO public.fayda_config (api_endpoint, institution_code, api_key)
+       VALUES ($1, $2, $3)
        ON CONFLICT DO NOTHING`,
-      ['https://fayda.moe.gov.et/api/v1', 'HU001']
+      ['https://fayda.moe.gov.et/api/v1', 'HU001', 'YOUR_FAYDA_API_KEY']
     );
   }
 }
@@ -46,15 +48,27 @@ router.get('/config', async (req, res) => {
 
     await ensureFaydaConfig();
 
+    // Soft-delete aware query
     const result = await pool.query(
       `SELECT id, api_endpoint, institution_code, last_sync
        FROM public.fayda_config
+       WHERE deleted_at IS NULL
        ORDER BY id DESC
        LIMIT 1`
     );
 
     if (result.rows.length === 0) {
-      return res.status(404).json({ error: 'Fayda configuration not found' });
+      // If none found with deleted_at IS NULL, try fallback to any row
+      const fallback = await pool.query(
+        `SELECT id, api_endpoint, institution_code, last_sync
+         FROM public.fayda_config
+         ORDER BY id DESC
+         LIMIT 1`
+      );
+      if (fallback.rows.length === 0) {
+        return res.status(404).json({ error: 'Fayda configuration not found' });
+      }
+      return res.json({ success: true, config: fallback.rows[0] });
     }
 
     const payload = { success: true, config: result.rows[0] };
@@ -86,7 +100,11 @@ router.put('/config', async (req, res) => {
        SET api_endpoint = $1,
            institution_code = $2,
            updated_at = NOW()
-       WHERE id = (SELECT id FROM public.fayda_config ORDER BY id DESC LIMIT 1)
+       WHERE id = (
+         SELECT id FROM public.fayda_config
+         ORDER BY id DESC
+         LIMIT 1
+       )
        RETURNING id, api_endpoint, institution_code, last_sync`,
       [apiEndpoint, institutionCode]
     );
@@ -108,7 +126,10 @@ router.put('/config', async (req, res) => {
     return res.json({ success: true, message: 'Configuration updated successfully', config: result.rows[0] });
   } catch (error) {
     console.error('Fayda config update error:', error.message);
-    return res.status(500).json({ error: 'Failed to update configuration', detail: error.message });
+    return res.status(500).json({
+      error: 'Failed to update configuration',
+      detail: error.message
+    });
   }
 });
 
@@ -156,7 +177,10 @@ router.post('/sync', async (req, res) => {
     });
   } catch (error) {
     console.error('Fayda sync error:', error.message);
-    return res.status(500).json({ error: 'Failed to synchronize with Fayda', detail: error.message });
+    return res.status(500).json({
+      error: 'Failed to synchronize with Fayda',
+      detail: error.message
+    });
   }
 });
 
