@@ -16,24 +16,47 @@ let _schemaPromise = null; // schema introspection cached for process lifetime
 async function resolveWriteTable() {
   if (_writeTable) return _writeTable;
 
-  // Use the constant from db.js if available
-  if (pool.RAW_TABLES?.semester_amounts) {
-    _writeTable = pool.RAW_TABLES.semester_amounts;
+  try {
+    // 1. Try hu_semester_amounts first (Master Schema foundation)
+    const huCheck = await pool.query(
+      `SELECT 1 FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = 'hu_semester_amounts' AND c.relkind = 'r'`
+    );
+    if (huCheck.rows.length > 0) {
+      _writeTable = 'hu_semester_amounts';
+      return _writeTable;
+    }
+
+    // 2. Try _semester_amounts_data (Legacy Supabase backing table)
+    const legacyCheck = await pool.query(
+      `SELECT 1 FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = '_semester_amounts_data' AND c.relkind = 'r'`
+    );
+    if (legacyCheck.rows.length > 0) {
+      _writeTable = '_semester_amounts_data';
+      return _writeTable;
+    }
+
+    // 3. Last resort: check if semester_amounts itself is a table or view
+    const baseCheck = await pool.query(`
+      SELECT relkind FROM pg_class
+      JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+      WHERE pg_namespace.nspname = 'public'
+        AND pg_class.relname = 'semester_amounts'
+    `);
+
+    const relkind = baseCheck.rows[0]?.relkind;
+    // 'v' = view, 'r' = ordinary table
+    _writeTable = relkind === 'v' ? '_semester_amounts_data' : 'semester_amounts';
     return _writeTable;
+  } catch (err) {
+    console.error('Table resolution failed in Semester Amounts:', err.message);
+    return 'semester_amounts';
   }
-
-  const result = await pool.query(`
-    SELECT relkind FROM pg_class
-    JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
-    WHERE pg_namespace.nspname = 'public'
-      AND pg_class.relname = 'semester_amounts'
-  `);
-
-  const relkind = result.rows[0]?.relkind;
-  // 'v' = view, 'r' = ordinary table
-  _writeTable = relkind === 'v' ? '_semester_amounts_data' : 'semester_amounts';
-  return _writeTable;
 }
+
 
 
 async function getSchema() {
