@@ -142,6 +142,46 @@ CREATE TABLE IF NOT EXISTS public.clearance_letters (
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
 );
 
+-- 6.1 Fix unique constraints for soft-delete (hu_semester_amounts, cost_shares)
+DO $$
+DECLARE
+    constraint_name text;
+BEGIN
+    -- Fix hu_semester_amounts
+    SELECT conname INTO constraint_name
+    FROM pg_constraint
+    WHERE conrelid = 'public.hu_semester_amounts'::regclass
+      AND contype = 'u';
+
+    IF constraint_name IS NOT NULL THEN
+        EXECUTE 'ALTER TABLE public.hu_semester_amounts DROP CONSTRAINT ' || constraint_name;
+    END IF;
+
+    -- Fix cost_shares
+    SELECT conname INTO constraint_name
+    FROM pg_constraint
+    WHERE conrelid = 'public.cost_shares'::regclass
+      AND contype = 'u';
+
+    IF constraint_name IS NOT NULL THEN
+        EXECUTE 'ALTER TABLE public.cost_shares DROP CONSTRAINT ' || constraint_name;
+    END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_semester_amounts_active
+ON public.hu_semester_amounts (academic_year, campus, program_type)
+WHERE (deleted_at IS NULL);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cost_shares_active
+ON public.cost_shares (program, academic_year)
+WHERE (deleted_at IS NULL);
+
+-- 6.2 Ensure public views exist
+CREATE OR REPLACE VIEW public.semester_amounts AS
+SELECT * FROM public.hu_semester_amounts
+WHERE deleted_at IS NULL;
+
+
 -- 7. Initial Data Migration & Sync
 
 -- Populate roles

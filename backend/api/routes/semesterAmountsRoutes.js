@@ -16,6 +16,12 @@ let _schemaPromise = null; // schema introspection cached for process lifetime
 async function resolveWriteTable() {
   if (_writeTable) return _writeTable;
 
+  // Use the constant from db.js if available
+  if (pool.RAW_TABLES?.semester_amounts) {
+    _writeTable = pool.RAW_TABLES.semester_amounts;
+    return _writeTable;
+  }
+
   const result = await pool.query(`
     SELECT relkind FROM pg_class
     JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
@@ -28,6 +34,7 @@ async function resolveWriteTable() {
   _writeTable = relkind === 'v' ? '_semester_amounts_data' : 'semester_amounts';
   return _writeTable;
 }
+
 
 async function getSchema() {
   if (!_schemaPromise) {

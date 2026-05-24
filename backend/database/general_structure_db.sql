@@ -393,9 +393,13 @@ CREATE TABLE IF NOT EXISTS public.cost_shares (
     boarding_cost_per_year NUMERIC(12,2) NOT NULL,
     food_cost_per_month NUMERIC(10,2) NOT NULL DEFAULT 3000.00,
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    CONSTRAINT uq_cost_shares_program_year UNIQUE (program, academic_year)
+    deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cost_shares_active
+ON public.cost_shares (program, academic_year)
+WHERE (deleted_at IS NULL);
+
 
 CREATE TABLE IF NOT EXISTS public.hu_semester_amounts (
     id SERIAL PRIMARY KEY,
@@ -410,9 +414,13 @@ CREATE TABLE IF NOT EXISTS public.hu_semester_amounts (
     effective_from DATE NOT NULL,
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
-    deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL,
-    UNIQUE (academic_year, campus, program_type)
+    deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_semester_amounts_active
+ON public.hu_semester_amounts (academic_year, campus, program_type)
+WHERE (deleted_at IS NULL);
+
 
 CREATE TABLE IF NOT EXISTS public.historical_payments (
     id SERIAL PRIMARY KEY,
@@ -449,6 +457,7 @@ CREATE OR REPLACE VIEW public.debt_records AS SELECT * FROM public._debt_records
 CREATE OR REPLACE VIEW public.payment_history AS SELECT * FROM public._payment_history_data WHERE deleted_at IS NULL;
 CREATE OR REPLACE VIEW public.notifications AS SELECT * FROM public._notifications_data WHERE deleted_at IS NULL;
 CREATE OR REPLACE VIEW public.app_notifications AS SELECT * FROM public._notifications_data WHERE deleted_at IS NULL;
+CREATE OR REPLACE VIEW public.semester_amounts AS SELECT * FROM public.hu_semester_amounts WHERE deleted_at IS NULL;
 
 -- ---------------------------------------------------------------------------
 -- 6. Indexes
