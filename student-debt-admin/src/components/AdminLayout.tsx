@@ -80,7 +80,6 @@ function buildNavItems(role: string): NavItem[] {
   if (role === 'department_head') {
     return withActivityNav([
       { type: 'link', label: 'Department Dashboard', to: '/department', icon: <ApartmentIcon /> },
-      { type: 'link', label: 'Cost Configuration', to: '/cost-config', icon: <ReceiptLongIcon /> },
     ])
   }
 

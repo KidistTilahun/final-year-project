@@ -126,7 +126,7 @@ function AppRoutes() {
         <Route
           path="cost-config"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'department_head']}>
+            <ProtectedRoute allowedRoles={['admin']}>
               <CostManagement />
             </ProtectedRoute>
           }
