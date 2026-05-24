@@ -343,4 +343,75 @@ router.delete('/withdrawal/request', authenticateToken, async (req, res) => {
   }
 });
 
+/**
+ * POST /api/student/statement/accept
+ * Mark the Cost-Sharing Statement as accepted by the student.
+ */
+router.post('/statement/accept', authenticateToken, async (req, res) => {
+  try {
+    const studentId = req.user.student_id;
+
+    await pool.query(
+      `UPDATE public.students
+       SET cost_sharing_statement_accepted = TRUE,
+           cost_sharing_accepted_date = NOW(),
+           updated_at = NOW()
+       WHERE student_id = $1`,
+      [studentId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Cost-Sharing Statement accepted successfully',
+    });
+  } catch (error) {
+    console.error('Statement accept error:', error);
+    res.status(500).json({ error: 'Failed to accept statement' });
+  }
+});
+
+/**
+ * POST /api/student/statement/log-download
+ * Log a download event for the Cost-Sharing Statement.
+ */
+router.post('/statement/log-download', authenticateToken, async (req, res) => {
+  try {
+    const studentId = req.user.student_id;
+    const { format = 'PDF' } = req.body;
+
+    await pool.query(
+      `INSERT INTO public.cost_sharing_statement_audit (
+         student_id,
+         download_date,
+         format,
+         ip_address,
+         device_info,
+         downloaded_by_role
+       ) VALUES ($1, NOW(), $2, $3, $4, 'STUDENT')`,
+      [
+        studentId,
+        format,
+        req.ip,
+        req.headers['user-agent'] || 'Unknown',
+      ]
+    );
+
+    // Also update the generated date on the student record
+    await pool.query(
+      `UPDATE public.students
+       SET cost_sharing_statement_generated_date = NOW()
+       WHERE student_id = $1`,
+      [studentId]
+    );
+
+    res.json({
+      success: true,
+      message: 'Download logged successfully',
+    });
+  } catch (error) {
+    console.error('Statement audit error:', error);
+    res.status(500).json({ error: 'Failed to log statement download' });
+  }
+});
+
 module.exports = router;

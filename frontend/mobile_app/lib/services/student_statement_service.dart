@@ -13,4 +13,14 @@ class StudentStatementService {
     final body = jsonDecode(response.body) as Map<String, dynamic>;
     return body['payments'] as List<dynamic>? ?? [];
   }
+
+  Future<void> acceptStatement() async {
+    await ApiClient.postWithAuth('/api/student/statement/accept', {});
+  }
+
+  Future<void> logStatementDownload({String format = 'PDF'}) async {
+    await ApiClient.postWithAuth('/api/student/statement/log-download', {
+      'format': format,
+    });
+  }
 }

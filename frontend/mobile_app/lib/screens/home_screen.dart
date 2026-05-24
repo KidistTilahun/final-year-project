@@ -409,6 +409,13 @@ class _HomeScreenState extends State<HomeScreen> {
       return _buildWithdrawalCompletedDashboard(formatter);
     }
 
+    final isStatementAccepted =
+        _debtData!['costSharingStatementAccepted'] == true;
+
+    if (!isStatementAccepted) {
+      return _buildStatementAcceptanceLock(formatter);
+    }
+
     final dashboardHistory =
         (_debtData!['paymentHistory'] as List<dynamic>? ?? []);
     final currentBalance = ((_debtData!['currentBalance'] as num?) ?? 0)
@@ -1166,6 +1173,13 @@ class _HomeScreenState extends State<HomeScreen> {
         filename:
             'Hawassa_University_Cost_Statement_${DateTime.now().year}.pdf',
       );
+
+      // Log download for compliance
+      try {
+        await StudentStatementService().logStatementDownload();
+      } catch (e) {
+        debugPrint('Failed to log download: $e');
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1360,6 +1374,91 @@ class _HomeScreenState extends State<HomeScreen> {
             label: 'More',
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _handleAcceptStatement() async {
+    setState(() => _isLoadingDebt = true);
+    try {
+      await StudentStatementService().acceptStatement();
+      await _loadDebtBalance(); // Refresh to clear the lock
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Statement accepted successfully')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to accept statement: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoadingDebt = false);
+    }
+  }
+
+  Widget _buildStatementAcceptanceLock(NumberFormat formatter) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.assignment_late, size: 80, color: Colors.indigo),
+            const SizedBox(height: 24),
+            const Text(
+              'Cost-Sharing Statement Pending',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'To access your dashboard, you must first review and accept your official Cost-Sharing Statement. This document outlines your financial obligations to Hawassa University.',
+              style: TextStyle(fontSize: 15, color: Colors.black87),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            Card(
+              color: Colors.blue[50],
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Column(
+                  children: [
+                    const Text(
+                      'I hereby acknowledge and accept the cost-sharing obligation calculated for my enrollment period at Hawassa University.',
+                      style: TextStyle(
+                        fontStyle: FontStyle.italic,
+                        color: Colors.indigo,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => _downloadCostStatement(formatter),
+                            icon: const Icon(Icons.picture_as_pdf),
+                            label: const Text('Review PDF'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: _handleAcceptStatement,
+                            child: const Text('Accept & Enter'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

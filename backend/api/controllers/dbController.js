@@ -90,6 +90,7 @@ exports.getDebtBalance = async (req, res) => {
         s.enrollment_status,
         s.withdrawal_status,
         s.withdrawal_requested_at,
+        s.cost_sharing_statement_accepted,
         (
           SELECT json_agg(
             json_build_object(
@@ -136,6 +137,7 @@ exports.getDebtBalance = async (req, res) => {
         s.enrollment_status,
         s.withdrawal_status,
         s.withdrawal_requested_at,
+        s.cost_sharing_statement_accepted,
         (
           SELECT json_agg(
             json_build_object(
@@ -189,6 +191,7 @@ exports.getDebtBalance = async (req, res) => {
         enrollmentStatus: debt.enrollment_status,
         withdrawalStatus: debt.withdrawal_status || null,
         withdrawalRequestedAt: debt.withdrawal_requested_at || null,
+        costSharingStatementAccepted: Boolean(debt.cost_sharing_statement_accepted),
         debtId: debt.debt_id,
         initialAmount: parseFloat(initialAmount.toFixed(2)),
         currentBalance: parseFloat(displayedBalance.toFixed(2)),

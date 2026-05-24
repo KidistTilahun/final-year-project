@@ -1934,5 +1934,44 @@ router.post('/students/:id/withdrawal/notify-payment', async (req, res) => {
   }
 });
 
+/**
+ * POST /api/registrar/students/:id/statement/log-download
+ * Log a download event for the Cost-Sharing Statement by a staff member.
+ */
+router.post('/students/:id/statement/log-download', async (req, res) => {
+  try {
+    const studentId = Number(req.params.id);
+    const { format = 'PDF' } = req.body;
+    const staffId = req.user?.user_id;
+    const staffRole = req.user?.role || 'STAFF';
+
+    await pool.query(
+      `INSERT INTO public.cost_sharing_statement_audit (
+         student_id,
+         download_date,
+         format,
+         ip_address,
+         device_info,
+         downloaded_by_role
+       ) VALUES ($1, NOW(), $2, $3, $4, $5)`,
+      [
+        studentId,
+        format,
+        req.ip,
+        req.headers['user-agent'] || 'Unknown',
+        staffRole.toUpperCase(),
+      ]
+    );
+
+    res.json({
+      success: true,
+      message: 'Staff download logged successfully',
+    });
+  } catch (error) {
+    console.error('Staff statement audit error:', error);
+    res.status(500).json({ error: 'Failed to log statement download' });
+  }
+});
+
 module.exports = router;
 module.exports.calculateFinalWithdrawalSettlement = calculateFinalWithdrawalSettlement;

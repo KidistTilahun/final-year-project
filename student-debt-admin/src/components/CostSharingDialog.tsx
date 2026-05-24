@@ -239,6 +239,13 @@ export default function CostSharingDialog({
       pdfMake
         .createPdf(docDefinition)
         .download(`HU_CostSharing_${student.student_number || studentId}.pdf`);
+
+      // Log download for compliance
+      try {
+        await api.post(`/api/registrar/students/${studentId}/statement/log-download`);
+      } catch (logErr) {
+        console.warn('Failed to log statement download:', logErr);
+      }
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to generate PDF');
     }
