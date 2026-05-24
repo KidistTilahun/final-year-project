@@ -2551,7 +2551,7 @@ router.post('/debt/reconcile', async (req, res) => {
 });
 
 // GET /api/admin/database/health — lightweight DB health monitoring
-app.get('/api/admin/database/health', async (req, res) => {
+router.get('/api/admin/database/health', async (req, res) => {
   try {
     const client = await pool.connect();
     await client.query('SELECT 1');
