@@ -26,7 +26,7 @@ async function getFaydaTargetTable(client) {
 
 /**
  * Ensures the fayda_config table exists and has a default row.
- * Handles the view/table distinction for Supabase environments.
+ * Extremely robust: detects legacy columns like merchant_code to avoid NOT NULL violations.
  */
 async function ensureFaydaConfig() {
   const client = await pool.connect();
@@ -48,20 +48,40 @@ async function ensureFaydaConfig() {
         )
       `);
     } else {
-      // If it's a view, the _fayda_config_data table already exists (via master schema),
-      // but let's ensure modern columns are present on that backing table.
-      await client.query(`ALTER TABLE public._fayda_config_data ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`);
-      await client.query(`ALTER TABLE public._fayda_config_data ADD COLUMN IF NOT EXISTS api_key VARCHAR(255) NOT NULL DEFAULT 'YOUR_FAYDA_API_KEY'`);
+      // If it's a view, the backing table exists, but may be missing modern columns.
+      await client.query(`ALTER TABLE public.${targetTable} ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`);
+      await client.query(`ALTER TABLE public.${targetTable} ADD COLUMN IF NOT EXISTS api_key VARCHAR(255) NOT NULL DEFAULT 'YOUR_FAYDA_API_KEY'`);
+      await client.query(`ALTER TABLE public.${targetTable} ADD COLUMN IF NOT EXISTS institution_code VARCHAR(50)`);
     }
 
-    // 2. Seed default row if empty (use the physical target)
+    // 2. Check for legacy columns and seed
+    const columns = await getColumns(targetTable);
+    const hasMerchantCode = columns.has('merchant_code');
+    const hasInstitutionCode = columns.has('institution_code');
+
     const rowCheck = await client.query(`SELECT 1 FROM public.${targetTable} LIMIT 1`);
     if (rowCheck.rows.length === 0) {
+      const insertCols = ['api_endpoint', 'api_key'];
+      const insertVals = ['https://fayda.moe.gov.et/api/v1', 'YOUR_FAYDA_API_KEY'];
+      let paramIdx = 3;
+
+      if (hasInstitutionCode) {
+        insertCols.push('institution_code');
+        insertVals.push('HU001');
+        paramIdx++;
+      }
+      if (hasMerchantCode) {
+        insertCols.push('merchant_code');
+        insertVals.push('HU001'); // Fallback for legacy NOT NULL constraint
+        paramIdx++;
+      }
+
+      const placeholders = insertVals.map((_, i) => `$${i + 1}`).join(', ');
       await client.query(
-        `INSERT INTO public.${targetTable} (api_endpoint, institution_code, api_key)
-         VALUES ($1, $2, $3)
+        `INSERT INTO public.${targetTable} (${insertCols.join(', ')})
+         VALUES (${placeholders})
          ON CONFLICT DO NOTHING`,
-        ['https://fayda.moe.gov.et/api/v1', 'HU001', 'YOUR_FAYDA_API_KEY']
+        insertVals
       );
     }
   } catch (err) {
@@ -81,14 +101,18 @@ router.get('/config', async (req, res) => {
     if (cached) return res.json(cached);
 
     await ensureFaydaConfig();
+    const targetTable = await getFaydaTargetTable(pool);
+    const columns = await getColumns(targetTable);
 
-    const columns = await getColumns('fayda_config');
-    const hasDeletedAt = columns.has('deleted_at');
+    // Select based on what actually exists
+    const selectCols = ['id', 'api_endpoint', 'last_sync'];
+    if (columns.has('institution_code')) selectCols.push('institution_code');
+    else if (columns.has('merchant_code')) selectCols.push('merchant_code AS institution_code');
 
     const result = await pool.query(
-      `SELECT id, api_endpoint, institution_code, last_sync
+      `SELECT ${selectCols.join(', ')}
        FROM public.fayda_config
-       ${hasDeletedAt ? 'WHERE deleted_at IS NULL' : ''}
+       ${columns.has('deleted_at') ? 'WHERE deleted_at IS NULL' : ''}
        ORDER BY id DESC
        LIMIT 1`
     );
@@ -121,15 +145,24 @@ router.put('/config', async (req, res) => {
 
     await ensureFaydaConfig();
     const targetTable = await getFaydaTargetTable(pool);
+    const columns = await getColumns(targetTable);
+
+    const setClauses = ['api_endpoint = $1', 'updated_at = NOW()'];
+    const params = [apiEndpoint, institutionCode];
+
+    if (columns.has('institution_code')) {
+      setClauses.push('institution_code = $2');
+    }
+    if (columns.has('merchant_code')) {
+      setClauses.push('merchant_code = $2');
+    }
 
     const result = await pool.query(
       `UPDATE public.${targetTable}
-       SET api_endpoint = $1,
-           institution_code = $2,
-           updated_at = NOW()
+       SET ${setClauses.join(', ')}
        WHERE id = (SELECT id FROM public.${targetTable} ORDER BY id DESC LIMIT 1)
-       RETURNING id, api_endpoint, institution_code, last_sync`,
-      [apiEndpoint, institutionCode]
+       RETURNING id, api_endpoint, updated_at`,
+      params
     );
 
     if (result.rows.length === 0) {
@@ -160,8 +193,14 @@ router.put('/config', async (req, res) => {
 router.post('/sync', async (req, res) => {
   try {
     const targetTable = await getFaydaTargetTable(pool);
+    const columns = await getColumns(targetTable);
+
+    const selectCols = ['api_endpoint', 'api_key'];
+    if (columns.has('institution_code')) selectCols.push('institution_code');
+    else if (columns.has('merchant_code')) selectCols.push('merchant_code AS institution_code');
+
     const configResult = await pool.query(
-      `SELECT api_endpoint, api_key, institution_code FROM public.${targetTable} ORDER BY id DESC LIMIT 1`
+      `SELECT ${selectCols.join(', ')} FROM public.${targetTable} ORDER BY id DESC LIMIT 1`
     );
 
     if (configResult.rows.length === 0) {
