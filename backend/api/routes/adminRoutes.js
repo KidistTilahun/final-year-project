@@ -150,6 +150,8 @@ const {
   calculateAnnualStudentDebt,
   normalizeTuitionSharePercent,
   FOOD_MONTHS_PER_YEAR,
+  fetchLatestDepartmentCostConfig,
+  normalizeDepartmentKey,
 } = require('../utils/costSharingConfig');
 
 function normalizeAdminRole(role) {
@@ -2428,8 +2430,21 @@ router.post('/debt/reconcile', async (req, res) => {
       });
 
       if (!resolved.config) {
-        skippedCount += 1;
-        continue;
+        // If no config found for the specific academic year, try to find the latest config for this department
+        const latestConfig = await fetchLatestDepartmentCostConfig(pool, {
+          department: department,
+          campus: campus,
+        });
+        
+        if (latestConfig.config) {
+          console.log(`Using latest config for student ${studentId} (department: ${department}) - academic year ${academicYear} not found`);
+          resolved.config = latestConfig.config;
+          resolved.source = latestConfig.source;
+        } else {
+          console.log(`Skipping student ${studentId} (department: ${department}) - no cost config found`);
+          skippedCount += 1;
+          continue;
+        }
       }
 
       const {
@@ -2500,6 +2515,19 @@ router.post('/debt/reconcile', async (req, res) => {
     }
 
     await client.query('COMMIT');
+    
+    // After reconciling all students, refresh debt calculations for all users
+    const allStudentsQuery = await pool.query('SELECT student_id FROM public.students');
+    const allStudentIds = allStudentsQuery.rows.map(row => Number(row.student_id));
+    
+    // Process in batches to avoid overwhelming the system
+    const BATCH_SIZE = 100;
+    for (let i = 0; i < allStudentIds.length; i += BATCH_SIZE) {
+      const batch = allStudentIds.slice(i, i + BATCH_SIZE);
+      await Promise.all(batch.map(studentId => 
+        syncStudentDebtFromDepartmentConfig(pool, studentId)
+      ));
+    }
 
     res.json({
       success: true,
