@@ -100,13 +100,14 @@ const db = {
   end: (...args) => pool.end(...args),
   on: (evt, cb) => pool.on(evt, cb),
 
-  // Soft Delete Constants
+  // Soft Delete Constants - Aligned with Supabase physical tables
   RAW_TABLES: {
     users: '_users_data',
     students: '_students_data',
     debt_records: '_debt_records_data',
     notifications: '_notifications_data',
-    semester_amounts: 'hu_semester_amounts' // Renamed in master schema
+    semester_amounts: '_semester_amounts_data',
+    fayda_config: '_fayda_config_data'
   }
 };
 

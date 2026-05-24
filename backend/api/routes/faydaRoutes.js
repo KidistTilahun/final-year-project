@@ -9,10 +9,12 @@ const router = express.Router();
 
 /**
  * Resolves the physical table name for fayda_config.
- * If it's a view, we must ALTER the backing data table.
+ * Priority: RAW_TABLES constant -> pg_class detection.
  */
-async function getFaydaTargetTable(client) {
-  const result = await client.query(
+async function resolveFaydaWriteTable() {
+  if (pool.RAW_TABLES?.fayda_config) return pool.RAW_TABLES.fayda_config;
+
+  const result = await pool.query(
     `SELECT relkind FROM pg_class
      JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
      WHERE pg_namespace.nspname = 'public' AND pg_class.relname = 'fayda_config'`
@@ -26,15 +28,14 @@ async function getFaydaTargetTable(client) {
 
 /**
  * Ensures the fayda_config table exists and has a default row.
- * Extremely robust: detects legacy columns like merchant_code to avoid NOT NULL violations.
  */
 async function ensureFaydaConfig() {
+  const writeTable = await resolveFaydaWriteTable();
   const client = await pool.connect();
-  try {
-    const targetTable = await getFaydaTargetTable(client);
 
-    // 1. If it's a raw table, ensure it exists
-    if (targetTable === 'fayda_config') {
+  try {
+    // 1. If it's a raw table (not a view environment), ensure it exists
+    if (writeTable === 'fayda_config') {
       await client.query(`
         CREATE TABLE IF NOT EXISTS public.fayda_config (
           id SERIAL PRIMARY KEY,
@@ -47,38 +48,30 @@ async function ensureFaydaConfig() {
           deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
         )
       `);
-    } else {
-      // If it's a view, the backing table exists, but may be missing modern columns.
-      await client.query(`ALTER TABLE public.${targetTable} ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL`);
-      await client.query(`ALTER TABLE public.${targetTable} ADD COLUMN IF NOT EXISTS api_key VARCHAR(255) NOT NULL DEFAULT 'YOUR_FAYDA_API_KEY'`);
-      await client.query(`ALTER TABLE public.${targetTable} ADD COLUMN IF NOT EXISTS institution_code VARCHAR(50)`);
     }
 
     // 2. Check for legacy columns and seed
-    const columns = await getColumns(targetTable);
+    const columns = await getColumns(writeTable);
     const hasMerchantCode = columns.has('merchant_code');
     const hasInstitutionCode = columns.has('institution_code');
 
-    const rowCheck = await client.query(`SELECT 1 FROM public.${targetTable} LIMIT 1`);
+    const rowCheck = await client.query(`SELECT 1 FROM public.${writeTable} LIMIT 1`);
     if (rowCheck.rows.length === 0) {
       const insertCols = ['api_endpoint', 'api_key'];
       const insertVals = ['https://fayda.moe.gov.et/api/v1', 'YOUR_FAYDA_API_KEY'];
-      let paramIdx = 3;
 
       if (hasInstitutionCode) {
         insertCols.push('institution_code');
         insertVals.push('HU001');
-        paramIdx++;
       }
       if (hasMerchantCode) {
         insertCols.push('merchant_code');
-        insertVals.push('HU001'); // Fallback for legacy NOT NULL constraint
-        paramIdx++;
+        insertVals.push('HU001');
       }
 
       const placeholders = insertVals.map((_, i) => `$${i + 1}`).join(', ');
       await client.query(
-        `INSERT INTO public.${targetTable} (${insertCols.join(', ')})
+        `INSERT INTO public.${writeTable} (${insertCols.join(', ')})
          VALUES (${placeholders})
          ON CONFLICT DO NOTHING`,
         insertVals
@@ -86,7 +79,6 @@ async function ensureFaydaConfig() {
     }
   } catch (err) {
     console.error('[FAYDA_INIT_ERROR]', err.message);
-    throw err;
   } finally {
     client.release();
   }
@@ -101,10 +93,9 @@ router.get('/config', async (req, res) => {
     if (cached) return res.json(cached);
 
     await ensureFaydaConfig();
-    const targetTable = await getFaydaTargetTable(pool);
-    const columns = await getColumns(targetTable);
+    const columns = await getColumns('fayda_config');
 
-    // Select based on what actually exists
+    // Select based on what actually exists in the public view
     const selectCols = ['id', 'api_endpoint', 'last_sync'];
     if (columns.has('institution_code')) selectCols.push('institution_code');
     else if (columns.has('merchant_code')) selectCols.push('merchant_code AS institution_code');
@@ -112,7 +103,6 @@ router.get('/config', async (req, res) => {
     const result = await pool.query(
       `SELECT ${selectCols.join(', ')}
        FROM public.fayda_config
-       ${columns.has('deleted_at') ? 'WHERE deleted_at IS NULL' : ''}
        ORDER BY id DESC
        LIMIT 1`
     );
@@ -126,10 +116,7 @@ router.get('/config', async (req, res) => {
     return res.json(payload);
   } catch (error) {
     console.error('Fayda config fetch error:', error.message);
-    return res.status(500).json({
-      error: 'Failed to load configuration',
-      detail: error.message
-    });
+    return res.status(500).json({ error: 'Failed to load configuration' });
   }
 });
 
@@ -144,23 +131,19 @@ router.put('/config', async (req, res) => {
     }
 
     await ensureFaydaConfig();
-    const targetTable = await getFaydaTargetTable(pool);
-    const columns = await getColumns(targetTable);
+    const writeTable = await resolveFaydaWriteTable();
+    const columns = await getColumns(writeTable);
 
     const setClauses = ['api_endpoint = $1', 'updated_at = NOW()'];
     const params = [apiEndpoint, institutionCode];
 
-    if (columns.has('institution_code')) {
-      setClauses.push('institution_code = $2');
-    }
-    if (columns.has('merchant_code')) {
-      setClauses.push('merchant_code = $2');
-    }
+    if (columns.has('institution_code')) setClauses.push('institution_code = $2');
+    if (columns.has('merchant_code')) setClauses.push('merchant_code = $2');
 
     const result = await pool.query(
-      `UPDATE public.${targetTable}
+      `UPDATE public.${writeTable}
        SET ${setClauses.join(', ')}
-       WHERE id = (SELECT id FROM public.${targetTable} ORDER BY id DESC LIMIT 1)
+       WHERE id = (SELECT id FROM public.${writeTable} ORDER BY id DESC LIMIT 1)
        RETURNING id, api_endpoint, updated_at`,
       params
     );
@@ -171,36 +154,27 @@ router.put('/config', async (req, res) => {
 
     await cacheDel(CACHE_KEYS.faydaConfigMeta);
 
-    await auditLog(
-      req,
-      'fayda.config.update',
-      { type: 'fayda_config', id: result.rows[0].id },
-      null,
-      result.rows[0]
-    );
+    await auditLog(req, 'fayda.config.update', { type: 'fayda_config', id: result.rows[0].id }, null, result.rows[0]);
 
     return res.json({ success: true, message: 'Configuration updated successfully', config: result.rows[0] });
   } catch (error) {
     console.error('Fayda config update error:', error.message);
-    return res.status(500).json({
-      error: 'Failed to update configuration',
-      detail: error.message
-    });
+    return res.status(500).json({ error: 'Failed to update configuration' });
   }
 });
 
 // POST /api/admin/fayda/sync — trigger manual sync
 router.post('/sync', async (req, res) => {
   try {
-    const targetTable = await getFaydaTargetTable(pool);
-    const columns = await getColumns(targetTable);
+    const writeTable = await resolveFaydaWriteTable();
+    const columns = await getColumns(writeTable);
 
     const selectCols = ['api_endpoint', 'api_key'];
     if (columns.has('institution_code')) selectCols.push('institution_code');
     else if (columns.has('merchant_code')) selectCols.push('merchant_code AS institution_code');
 
     const configResult = await pool.query(
-      `SELECT ${selectCols.join(', ')} FROM public.${targetTable} ORDER BY id DESC LIMIT 1`
+      `SELECT ${selectCols.join(', ')} FROM public.${writeTable} ORDER BY id DESC LIMIT 1`
     );
 
     if (configResult.rows.length === 0) {
@@ -213,10 +187,9 @@ router.post('/sync', async (req, res) => {
 
     const now = new Date();
     await pool.query(
-      `UPDATE public.${targetTable}
-       SET last_sync = $1,
-           updated_at = NOW()
-       WHERE id = (SELECT id FROM public.${targetTable} ORDER BY id DESC LIMIT 1)`,
+      `UPDATE public.${writeTable}
+       SET last_sync = $1, updated_at = NOW()
+       WHERE id = (SELECT id FROM public.${writeTable} ORDER BY id DESC LIMIT 1)`,
       [now]
     );
 
@@ -230,20 +203,16 @@ router.post('/sync', async (req, res) => {
     };
 
     await cacheDel(CACHE_KEYS.faydaConfigMeta);
-
     await auditLog(req, 'fayda.sync', { type: 'fayda_config', id: 'latest' }, null, details);
 
     return res.json({
       success: true,
-      message: `Sync success: ${studentCountRes.rows[0].count} students, ${debtCountRes.rows[0].count} debts, ${paymentCountRes.rows[0].count} payments`,
+      message: `Sync success: ${studentCountRes.rows[0].count} students, ${debtCountRes.rows[0].count} debts`,
       details,
     });
   } catch (error) {
     console.error('Fayda sync error:', error.message);
-    return res.status(500).json({
-      error: 'Failed to synchronize with Fayda',
-      detail: error.message
-    });
+    return res.status(500).json({ error: 'Failed to synchronize with Fayda' });
   }
 });
 
