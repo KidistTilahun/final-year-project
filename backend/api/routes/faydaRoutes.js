@@ -6,42 +6,58 @@ const { CACHE_KEYS, cacheGet, cacheSet, cacheDel } = require('../utils/cache');
 
 const router = express.Router();
 
-// Supabase may expose fayda_config as a view backed by _fayda_config_data.
-// Detect once per process lifetime and route writes to the raw table.
-let _faydaWriteTable = null;
+/**
+ * Resolves the physical table name for fayda_config.
+ * Standardizes on fayda_config as a table or _fayda_config_data if using views.
+ */
+async function resolveFaydaWriteTable(dbClient = pool) {
+  try {
+    // Check if db.RAW_TABLES exists and has fayda_config
+    if (pool.RAW_TABLES?.fayda_config) {
+      // But verify if the backing table actually exists before using it
+      const checkRawRes = await dbClient.query(
+        `SELECT 1 FROM pg_class
+         JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+         WHERE pg_namespace.nspname = 'public' AND pg_class.relname = $1`,
+        [pool.RAW_TABLES.fayda_config]
+      );
+      if (checkRawRes.rows.length > 0) return pool.RAW_TABLES.fayda_config;
+    }
 
-async function resolveFaydaWriteTable() {
-  if (_faydaWriteTable) return _faydaWriteTable;
-  const result = await pool.query(
-    `SELECT relkind FROM pg_class
-     JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
-     WHERE pg_namespace.nspname = 'public' AND pg_class.relname = 'fayda_config'`
-  );
-  _faydaWriteTable = result.rows[0]?.relkind === 'v' ? '_fayda_config_data' : 'fayda_config';
-  return _faydaWriteTable;
+    const result = await dbClient.query(
+      `SELECT relkind FROM pg_class
+       JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+       WHERE pg_namespace.nspname = 'public' AND pg_class.relname = 'fayda_config'`
+    );
+
+    if (result.rows.length === 0) return 'fayda_config'; // Default to base name
+    return result.rows[0].relkind === 'v' ? '_fayda_config_data' : 'fayda_config';
+  } catch (err) {
+    console.warn('Fayda table resolution warning:', err.message);
+    return 'fayda_config';
+  }
 }
 
-async function ensureFaydaConfigTable(client) {
-  // Create the table only when fayda_config is a real table (not a Supabase view)
-  const writeTable = await resolveFaydaWriteTable();
+async function ensureFaydaConfigTable(dbClient) {
+  const writeTable = await resolveFaydaWriteTable(dbClient);
 
   if (writeTable === 'fayda_config') {
-    await client.query(`
+    await dbClient.query(`
       CREATE TABLE IF NOT EXISTS public.fayda_config (
         id SERIAL PRIMARY KEY,
         api_endpoint VARCHAR(255) NOT NULL,
         api_key VARCHAR(255) NOT NULL DEFAULT 'YOUR_FAYDA_API_KEY',
-        institution_code VARCHAR(50) NOT NULL,
-        last_sync TIMESTAMP,
-        created_at TIMESTAMP DEFAULT NOW(),
-        updated_at TIMESTAMP DEFAULT NOW(),
-        CONSTRAINT uq_fayda_config_institution_code UNIQUE (institution_code)
+        institution_code VARCHAR(50) NOT NULL UNIQUE,
+        last_sync TIMESTAMP WITHOUT TIME ZONE,
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        deleted_at TIMESTAMP WITH TIME ZONE DEFAULT NULL
       )
     `);
   }
 
-  // Seed a default row if none exists — use the write table directly
-  await client.query(
+  // Seed a default row if none exists
+  await dbClient.query(
     `INSERT INTO public.${writeTable} (api_endpoint, api_key, institution_code)
      VALUES ($1, $2, $3)
      ON CONFLICT (institution_code) DO NOTHING`,
@@ -62,10 +78,13 @@ router.get('/config', async (req, res) => {
     const client = await pool.connect();
     try {
       await ensureFaydaConfigTable(client);
+      const writeTable = await resolveFaydaWriteTable(client);
 
+      // Query from writeTable directly to ensure we get the latest row regardless of soft-delete state for this check
       const result = await client.query(
         `SELECT id, api_endpoint, institution_code, last_sync
-         FROM public.fayda_config
+         FROM public.${writeTable}
+         WHERE deleted_at IS NULL
          ORDER BY id DESC
          LIMIT 1`
       );
@@ -82,7 +101,10 @@ router.get('/config', async (req, res) => {
     }
   } catch (error) {
     console.error('Fayda config fetch error:', error);
-    return res.status(500).json({ error: 'Failed to load configuration' });
+    return res.status(500).json({
+      error: 'Failed to load configuration',
+      detail: process.env.NODE_ENV === 'development' ? error.message : undefined
+    });
   }
 });
 
@@ -99,7 +121,7 @@ router.put('/config', async (req, res) => {
     const client = await pool.connect();
     try {
       await ensureFaydaConfigTable(client);
-      const writeTable = await resolveFaydaWriteTable();
+      const writeTable = await resolveFaydaWriteTable(client);
 
       const result = await client.query(
         `UPDATE public.${writeTable}
@@ -108,6 +130,7 @@ router.put('/config', async (req, res) => {
              updated_at = NOW()
          WHERE id = (
            SELECT id FROM public.${writeTable}
+           WHERE deleted_at IS NULL
            ORDER BY id DESC
            LIMIT 1
          )
@@ -145,10 +168,10 @@ router.post('/sync', async (req, res) => {
     const client = await pool.connect();
     try {
       await ensureFaydaConfigTable(client);
-      const writeTable = await resolveFaydaWriteTable();
+      const writeTable = await resolveFaydaWriteTable(client);
 
       const configResult = await client.query(
-        `SELECT api_endpoint, api_key, institution_code FROM public.${writeTable} ORDER BY id DESC LIMIT 1`
+        `SELECT api_endpoint, api_key, institution_code FROM public.${writeTable} WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1`
       );
 
       if (configResult.rows.length === 0) {
@@ -166,6 +189,7 @@ router.post('/sync', async (req, res) => {
              updated_at = NOW()
          WHERE id = (
            SELECT id FROM public.${writeTable}
+           WHERE deleted_at IS NULL
            ORDER BY id DESC
            LIMIT 1
          )`,
