@@ -34,6 +34,9 @@ function resolveStatusMode(sampleStatus) {
 // UC-04: Get pending payments for verification
 exports.getPendingPayments = async (req, res) => {
   try {
+    const paymentCols = await getColumns('payment_history', ['proof_url']);
+    const proofExpr = paymentCols.has('proof_url') ? 'ph.proof_url' : 'NULL::text AS proof_url';
+
     const result = await pool.query(
       `SELECT 
          ph.payment_id,
@@ -43,6 +46,7 @@ exports.getPendingPayments = async (req, res) => {
          ph.payment_method,
          ph.transaction_ref,
          ph.notes,
+         ${proofExpr},
          ph.payment_date,
          ph.status
        FROM public.payment_history ph

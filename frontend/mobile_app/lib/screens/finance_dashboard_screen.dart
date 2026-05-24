@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../services/finance_service.dart';
@@ -72,6 +73,34 @@ class _FinanceDashboardScreenState extends State<FinanceDashboardScreen> {
     } finally {
       if (mounted) setState(() => _isLoadingWithdrawals = false);
     }
+  }
+
+  void _showPaymentProof(BuildContext context, Map<String, dynamic> payment) {
+    final proof = '${payment['proof_url']}';
+    Widget content;
+    if (proof.startsWith('data:image/') && proof.contains(',')) {
+      try {
+        content = Image.memory(
+          base64Decode(proof.split(',').last),
+          fit: BoxFit.contain,
+        );
+      } catch (_) {
+        content = const Text('Could not display image');
+      }
+    } else {
+      content = SelectableText(proof);
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Payment proof'),
+        content: SizedBox(width: double.maxFinite, child: content),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
   }
 
   Future<void> _verifyPayment(int paymentId, String action) async {
@@ -188,6 +217,20 @@ class _FinanceDashboardScreenState extends State<FinanceDashboardScreen> {
                   if (payment['transaction_ref'] != null) ...[
                     const SizedBox(height: 4),
                     Text('Ref: ${payment['transaction_ref']}'),
+                  ],
+                  if (payment['notes'] != null &&
+                      '${payment['notes']}'.trim().isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text('Notes: ${payment['notes']}'),
+                  ],
+                  if (payment['proof_url'] != null &&
+                      '${payment['proof_url']}'.trim().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _showPaymentProof(context, payment),
+                      icon: const Icon(Icons.receipt_long, size: 18),
+                      label: const Text('View payment proof'),
+                    ),
                   ],
                   const SizedBox(height: 12),
                   Row(

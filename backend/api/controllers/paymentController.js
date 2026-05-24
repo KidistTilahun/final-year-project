@@ -194,7 +194,7 @@ const paymentHistoryHasStudentId = () => hasColumn('payment_history', 'student_i
 exports.recordPayment = async (req, res) => {
   let client;
   try {
-    const { amount, paymentMethod, transactionRef, notes } = req.body;
+    const { amount, paymentMethod, transactionRef, notes, bankName, proofUrl } = req.body;
     const verifiedBy = null;
 
     if (!amount || !paymentMethod) {
@@ -281,6 +281,37 @@ exports.recordPayment = async (req, res) => {
     const statusMode = resolveStatusMode(latestStatusResult.rows[0]?.status);
 
     const hasStudentId = await paymentHistoryHasStudentId();
+    const paymentCols = await getColumns('payment_history', ['proof_url']);
+    const hasProofUrl = paymentCols.has('proof_url');
+
+    let proof_url = null;
+    if (proofUrl) {
+      const raw = String(proofUrl).trim();
+      const allowed =
+        raw.startsWith('http://')
+        || raw.startsWith('https://')
+        || raw.startsWith('data:image/');
+      if (!allowed) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          error: 'Invalid proof format. Upload an image or provide a valid URL.',
+          code: 'INVALID_PROOF',
+        });
+      }
+      if (raw.length > 600_000) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          error: 'Proof image is too large (max ~400KB)',
+          code: 'PROOF_TOO_LARGE',
+        });
+      }
+      proof_url = raw;
+    }
+
+    const noteLines = [];
+    if (bankName) noteLines.push(`Bank: ${String(bankName).trim()}`);
+    if (notes) noteLines.push(String(notes).trim());
+    const combinedNotes = noteLines.length > 0 ? noteLines.join('\n') : null;
 
     const pendingCheck = hasStudentId
       ? await client.query(
@@ -309,38 +340,33 @@ exports.recordPayment = async (req, res) => {
       });
     }
 
-    const insertQuery = hasStudentId
-      ? `INSERT INTO public.payment_history
-         (debt_id, student_id, amount, payment_method, transaction_ref, status, verified_by, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING *`
-      : `INSERT INTO public.payment_history
-         (debt_id, amount, payment_method, transaction_ref, status, verified_by, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING *`;
+    const insertColumns = ['debt_id', 'amount', 'payment_method', 'transaction_ref', 'status', 'verified_by', 'notes'];
+    const insertValues = [
+      debtId,
+      normalizedAmount,
+      paymentMethod,
+      transactionRef || null,
+      statusMode.pending,
+      verifiedBy,
+      combinedNotes,
+    ];
 
-    const values = hasStudentId
-      ? [
-          debtId,
-          resolvedStudent.studentId,
-          normalizedAmount,
-          paymentMethod,
-          transactionRef || null,
-          statusMode.pending,
-          verifiedBy,
-          notes || null,
-        ]
-      : [
-          debtId,
-          normalizedAmount,
-          paymentMethod,
-          transactionRef || null,
-          statusMode.pending,
-          verifiedBy,
-          notes || null,
-        ];
+    if (hasStudentId) {
+      insertColumns.splice(1, 0, 'student_id');
+      insertValues.splice(1, 0, resolvedStudent.studentId);
+    }
+    if (hasProofUrl) {
+      insertColumns.push('proof_url');
+      insertValues.push(proof_url);
+    }
 
-    const result = await client.query(insertQuery, values);
+    const placeholders = insertValues.map((_, idx) => `$${idx + 1}`).join(', ');
+    const result = await client.query(
+      `INSERT INTO public.payment_history (${insertColumns.join(', ')})
+       VALUES (${placeholders})
+       RETURNING *`,
+      insertValues
+    );
     const createdPayment = result.rows[0];
 
     const studentUserResult = await client.query(

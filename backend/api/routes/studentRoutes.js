@@ -7,7 +7,12 @@ const {
   notifyWithdrawalRequested,
   notifyWithdrawalCancelled,
 } = require('../utils/activityNotifications');
-const { fetchDepartmentCostConfig, calculateAnnualStudentDebt } = require('../utils/costSharingConfig');
+const {
+  fetchDepartmentCostConfig,
+  calculateAnnualStudentDebt,
+  buildPayableLineItems,
+  normalizeTuitionSharePercent,
+} = require('../utils/costSharingConfig');
 
 const router = express.Router();
 
@@ -143,11 +148,12 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
       });
     }
 
-    const tuitionSharePercent = Number(base.tuition_share_percent || 15);
+    const tuitionSharePercent = normalizeTuitionSharePercent(base.tuition_share_percent);
     const cfg = resolved.config;
     const tuitionShare = cfg.tuitionCostPerYear * (tuitionSharePercent / 100);
     const foodAnnual = cfg.foodCostPerMonth * 10;
     const totalDebt = calculateAnnualStudentDebt(cfg, tuitionSharePercent);
+    const payableLineItems = buildPayableLineItems(cfg, tuitionSharePercent);
 
     const payments = await pool.query(
       `SELECT
@@ -179,6 +185,8 @@ router.get('/cost-breakdown', authenticateToken, async (req, res) => {
         healthInsuranceFee: Number(cfg.healthInsuranceFee.toFixed(2)),
         otherFees: Number(cfg.otherFees.toFixed(2)),
         totalDebt,
+        tuitionSharePercent,
+        payableLineItems,
         configSource: resolved.source,
       },
       paymentHistory: payments.rows,

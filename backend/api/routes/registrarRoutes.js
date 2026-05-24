@@ -9,6 +9,9 @@ const {
   fetchLatestDepartmentCostConfig,
   resolveAcademicYearForStudent,
   resolveWriteTable,
+  calculateProratedWithdrawalDebt,
+  normalizeTuitionSharePercent,
+  MAX_ACADEMIC_YEAR_DAYS,
 } = require('../utils/costSharingConfig');
 const { roundMoney, safeBalance, MAX_MONEY_ETB } = require('../utils/money');
 
@@ -195,9 +198,8 @@ async function calculateFinalWithdrawalSettlement(studentId) {
     return { finalBalance: 0, source: 'pre_payment' };
   }
 
-  const daysEnrolled = computeDaysBetween(student.enrollment_date, new Date());
-  const academicYearDays = 300;
-  const monthsEnrolled = Math.max(1, Math.ceil(daysEnrolled / 30));
+  const rawDaysEnrolled = computeDaysBetween(student.enrollment_date, new Date());
+  const daysEnrolled = Math.min(rawDaysEnrolled, MAX_ACADEMIC_YEAR_DAYS);
 
   let tuitionCostPerYear = 0;
   let boardingCostPerYear = 0;
@@ -265,12 +267,17 @@ async function calculateFinalWithdrawalSettlement(studentId) {
     };
   }
 
-  const tuitionSharePercent = Number(student.tuition_share_percent || 15);
-  const proratedTuition = (tuitionCostPerYear * (tuitionSharePercent / 100)) * (daysEnrolled / academicYearDays);
-  const proratedBoarding = boardingCostPerYear * (daysEnrolled / academicYearDays);
-  const proratedFood = foodCostPerMonth * monthsEnrolled;
-  const finalBalance = roundMoney(
-    Math.min(MAX_MONEY_ETB, proratedTuition + proratedBoarding + proratedFood)
+  const tuitionSharePercent = normalizeTuitionSharePercent(student.tuition_share_percent);
+  const finalBalance = calculateProratedWithdrawalDebt(
+    {
+      tuitionCostPerYear,
+      boardingCostPerYear,
+      foodCostPerMonth,
+      healthInsuranceFee: resolved.config?.healthInsuranceFee || 0,
+      otherFees: resolved.config?.otherFees || 0,
+    },
+    tuitionSharePercent,
+    daysEnrolled
   );
 
   await upsertFinalSettlementDebt({

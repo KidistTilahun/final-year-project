@@ -4,6 +4,37 @@
  */
 
 const FOOD_MONTHS_PER_YEAR = 10;
+const MAX_ACADEMIC_YEAR_DAYS = 300;
+const MAX_TUITION_PER_YEAR = 500_000;
+const MAX_BOARDING_PER_YEAR = 200_000;
+const MAX_FOOD_PER_MONTH = 20_000;
+const MAX_ANNUAL_DEBT_ETB = 250_000;
+
+const { safeBalance, roundMoney, SUSPICIOUS_BALANCE_ETB } = require('./money');
+
+function clampCostField(value, max) {
+  let n = Number(value || 0);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  if (n > max) {
+    if (n > max * 50 && n % 100 === 0) {
+      n = n / 100;
+    }
+    n = Math.min(n, max);
+  }
+  return n;
+}
+
+function sanitizeCostConfig(config) {
+  if (!config) return config;
+  return {
+    ...config,
+    tuitionCostPerYear: clampCostField(config.tuitionCostPerYear, MAX_TUITION_PER_YEAR),
+    boardingCostPerYear: clampCostField(config.boardingCostPerYear, MAX_BOARDING_PER_YEAR),
+    foodCostPerMonth: clampCostField(config.foodCostPerMonth, MAX_FOOD_PER_MONTH),
+    healthInsuranceFee: clampCostField(config.healthInsuranceFee, 50_000),
+    otherFees: clampCostField(config.otherFees, 50_000),
+  };
+}
 
 function normalizeDepartmentKey(value) {
   return String(value || '').trim().toLowerCase();
@@ -15,7 +46,7 @@ function normalizeCampus(value) {
 }
 
 function mapSemesterRow(row) {
-  return {
+  return sanitizeCostConfig({
     tuitionCostPerYear: Number(row.tuition_cost_per_year || 0),
     boardingCostPerYear: Number(row.boarding_cost_per_year || 0),
     foodCostPerMonth: Number(row.food_cost_per_month || 0),
@@ -24,11 +55,11 @@ function mapSemesterRow(row) {
     academicYear: row.academic_year || null,
     campus: row.campus || null,
     department: row.program_type || null,
-  };
+  });
 }
 
 function mapCostShareRow(row) {
-  return {
+  return sanitizeCostConfig({
     tuitionCostPerYear: Number(row.tuition_cost_per_year || 0),
     boardingCostPerYear: Number(row.boarding_cost_per_year || 0),
     foodCostPerMonth: Number(row.food_cost_per_month || 0),
@@ -37,7 +68,7 @@ function mapCostShareRow(row) {
     academicYear: row.academic_year || null,
     campus: row.campus || null,
     department: row.program || null,
-  };
+  });
 }
 
 /**
@@ -214,18 +245,155 @@ async function fetchDepartmentCostConfig(pool, { department, campus, academicYea
   return { config: null, source: null, reason: 'no_department_config' };
 }
 
+function normalizeTuitionSharePercent(value) {
+  let pct = Number(value);
+  if (!Number.isFinite(pct)) pct = 15;
+  if (pct > 100 && pct <= 10000) pct = pct / 100;
+  return Math.min(100, Math.max(0, pct));
+}
+
 function calculateAnnualStudentDebt(config, tuitionSharePercent, foodMonthsPerYear = FOOD_MONTHS_PER_YEAR) {
-  const tuitionDebt = (config.tuitionCostPerYear * Number(tuitionSharePercent || 15)) / 100;
-  const foodDebt = config.foodCostPerMonth * foodMonthsPerYear;
+  const cfg = sanitizeCostConfig(config);
+  const share = normalizeTuitionSharePercent(tuitionSharePercent);
+  const months = Math.min(FOOD_MONTHS_PER_YEAR, Math.max(0, Number(foodMonthsPerYear) || FOOD_MONTHS_PER_YEAR));
+  const tuitionDebt = (cfg.tuitionCostPerYear * share) / 100;
+  const foodDebt = cfg.foodCostPerMonth * months;
   return Number(
-    (
-      tuitionDebt
-      + config.boardingCostPerYear
-      + foodDebt
-      + config.healthInsuranceFee
-      + config.otherFees
+    Math.min(
+      MAX_ANNUAL_DEBT_ETB,
+      tuitionDebt + cfg.boardingCostPerYear + foodDebt + cfg.healthInsuranceFee + cfg.otherFees
     ).toFixed(2)
   );
+}
+
+/**
+ * Prorated withdrawal settlement capped to one academic year (prevents multi-million balances).
+ */
+function calculateProratedWithdrawalDebt(config, tuitionSharePercent, daysEnrolled) {
+  const annual = calculateAnnualStudentDebt(config, tuitionSharePercent);
+  const cappedDays = Math.min(Math.max(1, Number(daysEnrolled) || 1), MAX_ACADEMIC_YEAR_DAYS);
+  const factor = cappedDays / MAX_ACADEMIC_YEAR_DAYS;
+  return roundMoney(annual * factor);
+}
+
+/**
+ * Repair corrupt debt_records using department cost-sharing config.
+ */
+async function syncStudentDebtFromDepartmentConfig(pool, studentId) {
+  const studentCols = await pool.query(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'students'
+       AND column_name IN ('campus', 'department')`
+  );
+  const colSet = new Set(studentCols.rows.map((r) => r.column_name));
+  const campusExpr = colSet.has('campus') ? 's.campus' : "'Main Campus'::text";
+  const deptExpr = colSet.has('department') ? 'COALESCE(c.program, s.department)' : 'c.program';
+
+  const base = await pool.query(
+    `SELECT s.student_id, ${campusExpr} AS campus, ${deptExpr} AS department,
+            c.academic_year, c.tuition_share_percent
+     FROM public.students s
+     LEFT JOIN public.contracts c ON c.student_id = s.student_id AND (c.is_active = true OR c.is_active IS NULL)
+     WHERE s.student_id = $1
+     ORDER BY c.contract_id DESC NULLS LAST
+     LIMIT 1`,
+    [studentId]
+  );
+
+  if (base.rows.length === 0) {
+    return { repaired: false, reason: 'student_not_found' };
+  }
+
+  const row = base.rows[0];
+  const academicYear = await resolveAcademicYearForStudent(pool, studentId, row.academic_year);
+  let resolved = await fetchDepartmentCostConfig(pool, {
+    department: row.department,
+    campus: row.campus,
+    academicYear,
+  });
+
+  if (!resolved.config) {
+    resolved = await fetchLatestDepartmentCostConfig(pool, {
+      department: row.department,
+      campus: row.campus,
+    });
+  }
+
+  if (!resolved.config) {
+    return { repaired: false, reason: 'no_department_config' };
+  }
+
+  const share = normalizeTuitionSharePercent(row.tuition_share_percent);
+  const targetDebt = calculateAnnualStudentDebt(resolved.config, share);
+
+  const debtRes = await pool.query(
+    `SELECT debt_id, initial_amount, current_balance
+     FROM public.debt_records
+     WHERE student_id = $1
+     ORDER BY debt_id DESC
+     LIMIT 1`,
+    [studentId]
+  );
+
+  if (debtRes.rows.length === 0) {
+    return { repaired: false, reason: 'no_debt_record', targetDebt };
+  }
+
+  const debt = debtRes.rows[0];
+  const currentBalance = safeBalance(debt.current_balance);
+  const initialAmount = safeBalance(debt.initial_amount);
+
+  const paidRes = await pool.query(
+    `SELECT COALESCE(SUM(ph.amount), 0) AS paid
+     FROM public.payment_history ph
+     JOIN public.debt_records dr ON dr.debt_id = ph.debt_id
+     WHERE dr.student_id = $1
+       AND UPPER(COALESCE(ph.status, '')) IN ('APPROVED', 'SUCCESS')`,
+    [studentId]
+  );
+  const paidTotal = safeBalance(paidRes.rows[0]?.paid);
+
+  const needsRepair =
+    currentBalance > SUSPICIOUS_BALANCE_ETB
+    || initialAmount > SUSPICIOUS_BALANCE_ETB
+    || currentBalance > targetDebt * 1.25 + 500
+    || initialAmount > targetDebt * 1.25 + 500;
+
+  if (!needsRepair) {
+    return { repaired: false, currentBalance, targetDebt };
+  }
+
+  const newInitial = targetDebt;
+  const newBalance = roundMoney(Math.max(0, targetDebt - paidTotal));
+
+  await pool.query(
+    `UPDATE public.debt_records
+     SET initial_amount = $1,
+         current_balance = $2,
+         updated_at = NOW()
+     WHERE debt_id = $3`,
+    [newInitial, newBalance, debt.debt_id]
+  ).catch(async () => {
+    await pool.query(
+      `UPDATE public.debt_records
+       SET initial_amount = $1, current_balance = $2, last_updated = NOW()
+       WHERE debt_id = $3`,
+      [newInitial, newBalance, debt.debt_id]
+    );
+  });
+
+  console.warn(
+    `Repaired corrupt debt for student ${studentId}: balance ${currentBalance} → ${newBalance} (target ${targetDebt})`
+  );
+
+  return {
+    repaired: true,
+    previousBalance: currentBalance,
+    currentBalance: newBalance,
+    initialAmount: newInitial,
+    targetDebt,
+    paidTotal,
+  };
 }
 
 function currentAcademicYearLabel() {
@@ -342,14 +510,54 @@ async function resolveWriteTable(pool, logicalName, rawMap = {}) {
   return result.rows[0]?.relkind === 'v' ? raw : logicalName;
 }
 
+function buildPayableLineItems(cfg, tuitionSharePercent) {
+  const config = sanitizeCostConfig(cfg);
+  const share = normalizeTuitionSharePercent(tuitionSharePercent);
+  const tuitionShare = roundMoney((config.tuitionCostPerYear * share) / 100);
+  const foodAnnual = roundMoney(config.foodCostPerMonth * FOOD_MONTHS_PER_YEAR);
+
+  return [
+    {
+      id: 'tuition_share',
+      label: `Tuition share (${share}%)`,
+      amount: tuitionShare,
+    },
+    {
+      id: 'boarding',
+      label: 'Boarding',
+      amount: roundMoney(config.boardingCostPerYear),
+    },
+    {
+      id: 'food',
+      label: `Food (${FOOD_MONTHS_PER_YEAR} months)`,
+      amount: foodAnnual,
+    },
+    {
+      id: 'health_insurance',
+      label: 'Health insurance',
+      amount: roundMoney(config.healthInsuranceFee),
+    },
+    {
+      id: 'other_fees',
+      label: 'Other fees',
+      amount: roundMoney(config.otherFees),
+    },
+  ].filter((item) => item.amount > 0);
+}
+
 module.exports = {
   FOOD_MONTHS_PER_YEAR,
+  MAX_ACADEMIC_YEAR_DAYS,
   normalizeCampus,
   normalizeDepartmentKey,
+  normalizeTuitionSharePercent,
   resolveDepartmentCostConfig,
   fetchDepartmentCostConfig,
   fetchLatestDepartmentCostConfig,
   resolveAcademicYearForStudent,
   resolveWriteTable,
   calculateAnnualStudentDebt,
+  calculateProratedWithdrawalDebt,
+  syncStudentDebtFromDepartmentConfig,
+  buildPayableLineItems,
 };

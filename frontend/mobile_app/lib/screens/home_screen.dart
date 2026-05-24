@@ -107,6 +107,22 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _openPaymentScreen() async {
+    final balance = (_debtData?['currentBalance'] as num?)?.toDouble();
+    final paid = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PaymentScreen(
+          outstandingBalance: balance,
+          costBreakdown: _costBreakdown,
+        ),
+      ),
+    );
+    if (paid == true && mounted) {
+      await Future.wait([_loadDebtBalance(), _loadStudentStatement()]);
+    }
+  }
+
   Future<void> _loadAllStudentData() async {
     // Check connectivity first
     await _checkConnectivity();
@@ -714,12 +730,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           const SizedBox(height: 8),
                           FilledButton.icon(
-                            onPressed: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const PaymentScreen(),
-                              ),
-                            ),
+                            onPressed: _openPaymentScreen,
                             icon: const Icon(Icons.add, size: 16),
                             label: const Text('Make Payment'),
                             style: FilledButton.styleFrom(
@@ -1026,7 +1037,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     formatter.format(tuitionFull),
                   ),
                   _buildCostRow(
-                    'Your Share (15%)',
+                    'Your tuition share (${_costBreakdown!['tuitionSharePercent'] ?? 15}%)',
                     formatter.format(tuitionShare),
                     isHighlighted: true,
                   ),
@@ -1288,14 +1299,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       floatingActionButton: _selectedIndex == 0 && !_isWithdrawalCompleted
           ? FloatingActionButton(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const PaymentScreen(),
-                  ),
-                );
-              },
+              onPressed: _openPaymentScreen,
               backgroundColor: Colors.green[700],
               child: const Icon(Icons.add),
             )

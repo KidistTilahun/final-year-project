@@ -2,6 +2,7 @@ const pool = require('../config/db');
 const { verifyBearerIdentity } = require('../utils/firebaseIdentity');
 const { hasColumn } = require('../utils/schemaCache');
 const { safeBalance, computeTotalPaid, roundMoney } = require('../utils/money');
+const { syncStudentDebtFromDepartmentConfig } = require('../utils/costSharingConfig');
 
 function normalizePaymentModel(value) {
   const normalized = String(value || '').trim().toLowerCase().replace(/[-\s]+/g, '_');
@@ -117,7 +118,46 @@ exports.getDebtBalance = async (req, res) => {
       });
     }
 
-    const debt = result.rows[0];
+    await syncStudentDebtFromDepartmentConfig(pool, studentId);
+
+    const refreshed = await pool.query(
+      `SELECT 
+        dr.debt_id,
+        dr.initial_amount,
+        dr.current_balance,
+        dr.last_updated,
+        s.student_number,
+        u.full_name,
+        s.payment_model,
+        s.pre_payment_amount,
+        s.pre_payment_date,
+        s.pre_payment_clearance,
+        s.living_arrangement,
+        s.enrollment_status,
+        s.withdrawal_status,
+        s.withdrawal_requested_at,
+        (
+          SELECT json_agg(
+            json_build_object(
+              'payment_id', ph.payment_id,
+              'amount', ph.amount,
+              'payment_method', ph.payment_method,
+              'transaction_ref', ph.transaction_ref,
+              'status', ph.status,
+              'payment_date', ph.payment_date
+            ) ORDER BY ph.payment_date DESC
+          )
+          FROM public.payment_history ph
+          WHERE ph.debt_id = dr.debt_id
+        ) as payment_history
+       FROM public.students s
+       JOIN public.users u ON s.user_id = u.user_id
+       LEFT JOIN public.debt_records dr ON dr.student_id = s.student_id
+       WHERE s.student_id = $1`,
+      [studentId]
+    );
+
+    const debt = refreshed.rows[0] || result.rows[0];
     const paymentModel = normalizePaymentModel(debt.payment_model);
     const prePaymentCleared = Boolean(debt.pre_payment_clearance);
     const initialAmount = safeBalance(debt.initial_amount);

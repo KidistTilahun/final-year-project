@@ -148,6 +148,7 @@ const {
   normalizeCampus,
   resolveDepartmentCostConfig,
   calculateAnnualStudentDebt,
+  normalizeTuitionSharePercent,
   FOOD_MONTHS_PER_YEAR,
 } = require('../utils/costSharingConfig');
 
@@ -2415,7 +2416,7 @@ router.post('/debt/reconcile', async (req, res) => {
       const studentId = Number(row.student_id);
       const academicYear = String(row.academic_year || '').trim();
       const campus = normalizeCampus(row.campus);
-      const tuitionSharePercent = Number(row.tuition_share_percent);
+      const tuitionSharePercent = normalizeTuitionSharePercent(row.tuition_share_percent);
 
       const department = String(row.department || row.program || '').trim();
       const resolved = resolveDepartmentCostConfig({
