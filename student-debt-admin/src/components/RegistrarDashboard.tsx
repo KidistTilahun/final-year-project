@@ -32,6 +32,7 @@ import { generateClearanceCertificate, pdfMake } from '../utils/clearanceCertifi
 import { exportToExcel, formatStudentDataForExport } from '../utils/excelExport';
 import { importFromExcel, validateStudentImportData, type ImportedRow } from '../utils/excelImport';
 import CostSharingDialog from './CostSharingDialog';
+import { generateCostSharingStatement } from '../utils/costSharingStatement';
 
 interface StudentForClearance {
   student_id: number;
@@ -137,6 +138,52 @@ export default function RegistrarDashboard() {
     }
   };
 
+  const handleDownloadCostSharing = async (studentId: number) => {
+    try {
+      const [detailsRes, statementRes] = await Promise.all([
+        api.get<{ success: boolean; student: Record<string, any> }>(
+          `/api/registrar/students/${studentId}/details`
+        ),
+        api.get<{ success: boolean; statement: any }>(
+          `/api/registrar/students/${studentId}/financial-statement?type=semester`
+        ).catch(() => null),
+      ]);
+
+      const student = detailsRes.data.student;
+      const stmt = statementRes?.data?.statement || (statementRes?.data as any);
+      const estimatedCost = stmt?.totalObligation ?? student.debt_summary?.current_balance ?? 0;
+
+      const docDefinition = generateCostSharingStatement({
+        full_name: student.full_name,
+        student_number: student.student_number,
+        tin: student.tin,
+        date_of_birth: student.date_of_birth,
+        department: student.department,
+        enrollment_year: student.enrollment_year,
+        preparatory_school: student.preparatory_school,
+        region: student.region,
+        kebele: student.kebele,
+        campus: student.campus,
+        tuition_share_percent: stmt?.tuitionSharePercent ?? student.tuition_share_percent ?? 15,
+        estimated_cost: estimatedCost,
+        phone: student.phone,
+        email: student.email,
+        historical_payments: student.historical_payments || [],
+        advanced_payment: Number(student.pre_payment_amount || 0),
+        receipt_no: student.historical_payments?.[0]?.receipt_no || '',
+      });
+
+      pdfMake.createPdf(docDefinition).download(`HU_CostSharing_${student.student_number}.pdf`);
+    } catch (err) {
+      console.error('Cost-sharing download error:', err);
+      setSnackbar({
+        open: true,
+        message: 'Failed to download cost-sharing statement',
+        severity: 'error',
+      });
+    }
+  };
+
   const processWithdrawal = async (studentId: number) => {
     try {
       await api.post(`/api/registrar/students/${studentId}/withdrawal/process`);
@@ -205,6 +252,10 @@ export default function RegistrarDashboard() {
         'Payment Model': 'post_graduation',
         'Pre-Payment Amount (ETB)': '',
         'Pre-Payment Date': '',
+        'Region': 'Sidama',
+        'Kebele': '01',
+        'Preparatory School': 'Hawassa Preparatory',
+        'TIN': '0012345678',
       },
     ];
 
@@ -338,6 +389,14 @@ export default function RegistrarDashboard() {
                           onClick={() => setCostSharingTarget({ id: s.student_id, name: s.full_name })}
                         >
                           Cost-Sharing
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          onClick={() => handleDownloadCostSharing(s.student_id)}
+                          title="Download Statement"
+                        >
+                          <FileDownloadIcon fontSize="small" />
                         </Button>
                       </Box>
                     )}

@@ -549,6 +549,11 @@ router.post('/students/import', async (req, res) => {
         .trim()
         .toLowerCase();
 
+      const region = String(row.Region || '').trim();
+      const kebele = String(row.Kebele || '').trim();
+      const preparatorySchool = String(row['Preparatory School'] || row['School Name'] || '').trim();
+      const tin = String(row.TIN || row['TIN Number'] || '').trim();
+
       if (!studentNumber || !fullName || !email || !program || !campus) {
         errors.push(`Missing required fields for row with Student ID: ${studentNumber || '(empty)'}`);
         continue;
@@ -606,6 +611,10 @@ router.post('/students/import', async (req, res) => {
       appendColumn('credits_registered', Number.isFinite(credits) ? credits : null);
       appendColumn('tuition_share_percent', tuitionSharePercent);
       appendColumn('payment_model', paymentModel);
+      appendColumn('region', region || null);
+      appendColumn('kebele', kebele || null);
+      appendColumn('preparatory_school', preparatorySchool || null);
+      appendColumn('tin', tin || null);
 
       if (paymentModel !== 'post_graduation') {
         appendColumn('pre_payment_amount', prePaymentAmount);
@@ -721,6 +730,8 @@ router.get('/students/:id/details', async (req, res) => {
       'withdrawal_requested_at',
       'enrollment_year',
       'preparatory_school',
+      'region',
+      'kebele',
       'updated_at',
     ]);
 
@@ -766,6 +777,8 @@ router.get('/students/:id/details', async (req, res) => {
     const tinExpr = studentColumns.has('tin') ? 's.tin' : "NULL::text";
     const enrollmentYearExpr = studentColumns.has('enrollment_year') ? 's.enrollment_year' : 'NULL::integer';
     const preparatorySchoolExpr = studentColumns.has('preparatory_school') ? 's.preparatory_school' : "NULL::text";
+    const regionExpr = studentColumns.has('region') ? 's.region' : "NULL::text";
+    const kebeleExpr = studentColumns.has('kebele') ? 's.kebele' : "NULL::text";
 
     const studentResult = await pool.query(
       `SELECT
@@ -789,6 +802,8 @@ router.get('/students/:id/details', async (req, res) => {
          ${withdrawalRequestedAtExpr} AS withdrawal_requested_at,
          ${enrollmentYearExpr} AS enrollment_year,
          ${preparatorySchoolExpr} AS preparatory_school,
+         ${regionExpr} AS region,
+         ${kebeleExpr} AS kebele,
          ${updatedAtExpr} AS updated_at
        FROM public.students s
        WHERE s.student_id = $1
@@ -1006,7 +1021,7 @@ router.put('/students/:id/profile', async (req, res) => {
     const values = [];
     let paramIndex = 1;
 
-    const allowedFields = ['preparatory_school', 'tin', 'phone'];
+    const allowedFields = ['preparatory_school', 'tin', 'phone', 'region', 'kebele'];
     for (const field of allowedFields) {
       if (fields[field] !== undefined) {
         setClauses.push(`${field} = $${paramIndex}`);
@@ -1023,7 +1038,7 @@ router.put('/students/:id/profile', async (req, res) => {
     values.push(studentId);
 
     const result = await pool.query(
-      `UPDATE public.students SET ${setClauses.join(', ')} WHERE student_id = $${paramIndex} RETURNING student_id, preparatory_school, tin, phone`,
+      `UPDATE public.students SET ${setClauses.join(', ')} WHERE student_id = $${paramIndex} RETURNING student_id, preparatory_school, tin, phone, region, kebele`,
       values
     );
 

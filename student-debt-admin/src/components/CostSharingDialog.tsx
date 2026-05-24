@@ -20,19 +20,35 @@ import {
   CircularProgress,
   Stack,
   Chip,
+  Grid,
 } from '@mui/material';
 import DownloadIcon from '@mui/icons-material/Download';
 import SaveIcon from '@mui/icons-material/Save';
 import api from '../services/api';
 import { generateCostSharingStatement, pdfMake } from '../utils/costSharingStatement';
 
-// Ethiopian calendar academic years (2011-2018 EC)
+// Ethiopian calendar academic years (2011–2018 EC)
 const EC_YEARS = ['2011', '2012', '2013', '2014', '2015', '2016', '2017', '2018'];
 
 interface HistoricalPayment {
   academic_year: string;
   amount_in_birr: number;
   receipt_no?: string | null;
+}
+
+interface FinancialStatement {
+  type: string;
+  academicYear: string | null;
+  tuitionFullCost: number;
+  tuitionSharePercent: number;
+  tuitionStudentShare: number;
+  boardingCost: number;
+  foodCostMonthly: number;
+  foodCostAnnual: number;
+  totalObligation: number;
+  totalPaid: number;
+  currentBalance: number;
+  isCleared: boolean;
 }
 
 interface CostSharingDialogProps {
@@ -43,49 +59,69 @@ interface CostSharingDialogProps {
   onSaved?: () => void;
 }
 
-export default function CostSharingDialog({ open, studentId, studentName, onClose, onSaved }: CostSharingDialogProps) {
+const fmt = (n: number) =>
+  n.toLocaleString('en-ET', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export default function CostSharingDialog({
+  open,
+  studentId,
+  studentName,
+  onClose,
+  onSaved,
+}: CostSharingDialogProps) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [studentData, setStudentData] = useState<Record<string, any> | null>(null);
 
-  // Profile fields
+  // Full student profile
+  const [studentData, setStudentData] = useState<Record<string, any> | null>(null);
+  // Financial statement (auto-computed from semester_amounts / cost_shares)
+  const [financialStatement, setFinancialStatement] = useState<FinancialStatement | null>(null);
+
+  // Editable profile fields
   const [preparatorySchool, setPreparatorySchool] = useState('');
   const [tin, setTin] = useState('');
+  const [region, setRegion] = useState('');
+  const [kebele, setKebele] = useState('');
 
-  // Historical payments — keyed by year
+  // Historical payments — keyed by EC year
   const [payments, setPayments] = useState<Record<string, { amount: string; receipt: string }>>(() => {
     const init: Record<string, { amount: string; receipt: string }> = {};
-    EC_YEARS.forEach(y => { init[y] = { amount: '', receipt: '' }; });
+    EC_YEARS.forEach((y) => { init[y] = { amount: '', receipt: '' }; });
     return init;
   });
 
   useEffect(() => {
-    if (open && studentId > 0) {
-      loadData();
-    }
+    if (open && studentId > 0) loadData();
   }, [open, studentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadData = async () => {
     setLoading(true);
     setError('');
     try {
-      // Load student details (includes historical_payments)
-      const res = await api.get<{ success: boolean; student: Record<string, any> }>(
-        `/api/registrar/students/${studentId}/details`
-      );
-      const student = res.data.student;
+      // Fetch student details + financial statement in parallel
+      const [detailsRes, statementRes] = await Promise.all([
+        api.get<{ success: boolean; student: Record<string, any> }>(
+          `/api/registrar/students/${studentId}/details`
+        ),
+        api.get<{ success: boolean; statement: FinancialStatement }>(
+          `/api/registrar/students/${studentId}/financial-statement?type=semester`
+        ).catch(() => null), // non-blocking — statement may not exist yet
+      ]);
+
+      const student = detailsRes.data.student;
       setStudentData(student);
       setPreparatorySchool(student.preparatory_school || '');
       setTin(student.tin || '');
+      setRegion(student.region || '');
+      setKebele(student.kebele || '');
 
-      // Populate historical payment grid
+      // Populate historical payment grid from student details
       const newPayments: Record<string, { amount: string; receipt: string }> = {};
-      EC_YEARS.forEach(y => { newPayments[y] = { amount: '', receipt: '' }; });
-
+      EC_YEARS.forEach((y) => { newPayments[y] = { amount: '', receipt: '' }; });
       const hps = (student.historical_payments || []) as HistoricalPayment[];
-      hps.forEach(hp => {
+      hps.forEach((hp) => {
         const year = String(hp.academic_year).trim();
         if (newPayments[year] !== undefined) {
           newPayments[year] = {
@@ -95,6 +131,17 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
         }
       });
       setPayments(newPayments);
+
+      // Store financial statement if available
+      if (statementRes?.data?.statement) {
+        setFinancialStatement(statementRes.data.statement);
+      } else if (statementRes?.data) {
+        // Some backends return the statement directly at root
+        const d = statementRes.data as any;
+        if (d.tuitionFullCost !== undefined || d.totalObligation !== undefined) {
+          setFinancialStatement(d as FinancialStatement);
+        }
+      }
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to load student data');
     } finally {
@@ -103,13 +150,10 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
   };
 
   const handlePaymentChange = (year: string, field: 'amount' | 'receipt', value: string) => {
-    setPayments(prev => ({
-      ...prev,
-      [year]: { ...prev[year], [field]: value },
-    }));
+    setPayments((prev) => ({ ...prev, [year]: { ...prev[year], [field]: value } }));
   };
 
-  const totalPaid = EC_YEARS.reduce((sum, y) => {
+  const totalHistoricalPaid = EC_YEARS.reduce((sum, y) => {
     const val = Number(payments[y]?.amount || 0);
     return sum + (Number.isFinite(val) ? val : 0);
   }, 0);
@@ -119,20 +163,18 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
     setError('');
     setSuccess('');
     try {
-      // Save profile fields
       await api.put(`/api/registrar/students/${studentId}/profile`, {
         preparatory_school: preparatorySchool,
         tin,
+        region,
+        kebele,
       });
 
-      // Save historical payments
-      const paymentData = EC_YEARS
-        .filter(y => payments[y].amount.trim() !== '')
-        .map(y => ({
-          academic_year: y,
-          amount_in_birr: Number(payments[y].amount) || 0,
-          receipt_no: payments[y].receipt || null,
-        }));
+      const paymentData = EC_YEARS.filter((y) => payments[y].amount.trim() !== '').map((y) => ({
+        academic_year: y,
+        amount_in_birr: Number(payments[y].amount) || 0,
+        receipt_no: payments[y].receipt || null,
+      }));
 
       if (paymentData.length > 0) {
         await api.put(`/api/registrar/students/${studentId}/historical-payments`, {
@@ -151,37 +193,66 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
 
   const handleGeneratePDF = async () => {
     try {
-      // Re-fetch latest data
-      const res = await api.get<{ success: boolean; student: Record<string, any> }>(
-        `/api/registrar/students/${studentId}/details`
-      );
-      const student = res.data.student;
+      // Re-fetch latest data before generating
+      const [detailsRes, statementRes] = await Promise.all([
+        api.get<{ success: boolean; student: Record<string, any> }>(
+          `/api/registrar/students/${studentId}/details`
+        ),
+        api.get<{ success: boolean; statement: FinancialStatement }>(
+          `/api/registrar/students/${studentId}/financial-statement?type=semester`
+        ).catch(() => null),
+      ]);
+
+      const student = detailsRes.data.student;
+      const stmt: FinancialStatement | null =
+        statementRes?.data?.statement ||
+        (statementRes?.data as any) ||
+        financialStatement;
+
+      // Use totalObligation from financial statement as the estimated cost
+      const estimatedCost =
+        stmt?.totalObligation ??
+        student.debt_summary?.current_balance ??
+        0;
 
       const docDefinition = generateCostSharingStatement({
         full_name: student.full_name,
         student_number: student.student_number,
-        tin: student.tin,
+        tin: student.tin || tin,
+        date_of_birth: student.date_of_birth,
         department: student.department,
         enrollment_year: student.enrollment_year,
-        preparatory_school: student.preparatory_school,
+        preparatory_school: student.preparatory_school || preparatorySchool,
+        region: student.region || region,
+        kebele: student.kebele || kebele,
         campus: student.campus,
-        tuition_share_percent: student.tuition_share_percent,
-        estimated_cost: student.debt_summary?.current_balance || 0,
+        tuition_share_percent: stmt?.tuitionSharePercent ?? student.tuition_share_percent ?? 15,
+        estimated_cost: estimatedCost,
         phone: student.phone,
         email: student.email,
         historical_payments: student.historical_payments || [],
-        total_paid: totalPaid,
+        total_paid: totalHistoricalPaid,
         advanced_payment: Number(student.pre_payment_amount || 0),
         receipt_no: student.historical_payments?.[0]?.receipt_no || '',
       });
 
-      pdfMake.createPdf(docDefinition).download(
-        `HU_CostSharing_${student.student_number || studentId}.pdf`
-      );
+      pdfMake
+        .createPdf(docDefinition)
+        .download(`HU_CostSharing_${student.student_number || studentId}.pdf`);
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to generate PDF');
     }
   };
+
+  // ── Read-only info row ──────────────────────────────────────────────────────
+  const InfoRow = ({ label, value }: { label: string; value: string | number | null | undefined }) => (
+    <Box sx={{ display: 'flex', gap: 1, py: 0.5 }}>
+      <Typography variant="body2" fontWeight={700} sx={{ minWidth: 180, color: 'text.secondary' }}>
+        {label}
+      </Typography>
+      <Typography variant="body2">{value ?? '—'}</Typography>
+    </Box>
+  );
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
@@ -195,7 +266,7 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
           </Typography>
         </Box>
         <Chip
-          label={`Total: ${totalPaid.toLocaleString('en-ET', { minimumFractionDigits: 2 })} ETB`}
+          label={`Historical Total: ${fmt(totalHistoricalPaid)} ETB`}
           color="primary"
           variant="outlined"
           sx={{ fontWeight: 700 }}
@@ -212,10 +283,71 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
             {error && <Alert severity="error">{error}</Alert>}
             {success && <Alert severity="success">{success}</Alert>}
 
-            {/* Profile Fields */}
+            {/* ── Student Information (auto-filled, read-only) ── */}
             <Box>
               <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
-                Student Profile Fields
+                Student Information (auto-filled)
+              </Typography>
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f8fafc' }}>
+                <Grid container spacing={0}>
+                  <Grid item xs={12} sm={6}>
+                    <InfoRow label="Full Name" value={studentData?.full_name} />
+                    <InfoRow label="Student ID" value={studentData?.student_number} />
+                    <InfoRow label="Email" value={studentData?.email} />
+                    <InfoRow label="Phone" value={studentData?.phone} />
+                    <InfoRow label="Date of Birth" value={studentData?.date_of_birth} />
+                  </Grid>
+                  <Grid item xs={12} sm={6}>
+                    <InfoRow label="Department" value={studentData?.department} />
+                    <InfoRow label="Campus" value={studentData?.campus} />
+                    <InfoRow label="Enrollment Year" value={studentData?.enrollment_year} />
+                    <InfoRow label="Enrollment Status" value={studentData?.enrollment_status} />
+                    <InfoRow label="Payment Model" value={studentData?.payment_model} />
+                  </Grid>
+                </Grid>
+              </Paper>
+            </Box>
+
+            {/* ── Financial Summary (auto-computed) ── */}
+            {financialStatement && (
+              <Box>
+                <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+                  Financial Summary (auto-computed from semester configuration)
+                </Typography>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f0f7ff' }}>
+                  <Grid container spacing={0}>
+                    <Grid item xs={12} sm={6}>
+                      <InfoRow label="Academic Year" value={financialStatement.academicYear ?? '—'} />
+                      <InfoRow label="Full Tuition Cost" value={`${fmt(financialStatement.tuitionFullCost)} ETB`} />
+                      <InfoRow
+                        label={`Tuition Share (${financialStatement.tuitionSharePercent}%)`}
+                        value={`${fmt(financialStatement.tuitionStudentShare)} ETB`}
+                      />
+                      <InfoRow label="Boarding Cost" value={`${fmt(financialStatement.boardingCost)} ETB`} />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <InfoRow label="Food (Monthly)" value={`${fmt(financialStatement.foodCostMonthly)} ETB`} />
+                      <InfoRow label="Food (Annual × 10)" value={`${fmt(financialStatement.foodCostAnnual)} ETB`} />
+                      <InfoRow
+                        label="Total Annual Obligation"
+                        value={`${fmt(financialStatement.totalObligation)} ETB`}
+                      />
+                      <InfoRow
+                        label="Current Balance"
+                        value={`${fmt(financialStatement.currentBalance)} ETB`}
+                      />
+                    </Grid>
+                  </Grid>
+                </Paper>
+              </Box>
+            )}
+
+            <Divider />
+
+            {/* ── Editable profile fields ── */}
+            <Box>
+              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+                Additional Fields for Statement
               </Typography>
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
                 <TextField
@@ -235,11 +367,29 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
                   placeholder="Tax Identification Number"
                 />
               </Stack>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mt: 2 }}>
+                <TextField
+                  label="Region"
+                  fullWidth
+                  size="small"
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  placeholder="Region"
+                />
+                <TextField
+                  label="Kebele"
+                  fullWidth
+                  size="small"
+                  value={kebele}
+                  onChange={(e) => setKebele(e.target.value)}
+                  placeholder="Kebele"
+                />
+              </Stack>
             </Box>
 
             <Divider />
 
-            {/* Historical Payments Table */}
+            {/* ── Historical Payments Table ── */}
             <Box>
               <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
                 Historical Payments by Academic Year (EC)
@@ -281,11 +431,10 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
                         </TableCell>
                       </TableRow>
                     ))}
-                    {/* Total row */}
                     <TableRow sx={{ bgcolor: '#e8f5e9' }}>
                       <TableCell sx={{ fontWeight: 800 }}>Total</TableCell>
                       <TableCell sx={{ fontWeight: 800, color: 'success.main' }}>
-                        {totalPaid.toLocaleString('en-ET', { minimumFractionDigits: 2 })} ETB
+                        {fmt(totalHistoricalPaid)} ETB
                       </TableCell>
                       <TableCell />
                     </TableRow>
@@ -307,7 +456,7 @@ export default function CostSharingDialog({ open, studentId, studentName, onClos
           onClick={handleSave}
           disabled={saving || loading}
         >
-          {saving ? 'Saving...' : 'Save Data'}
+          {saving ? 'Saving…' : 'Save Data'}
         </Button>
         <Button
           variant="contained"

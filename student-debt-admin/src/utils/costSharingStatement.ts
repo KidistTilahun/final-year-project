@@ -32,6 +32,8 @@ interface CostSharingStudent {
   department?: string;
   enrollment_year?: number;
   preparatory_school?: string;
+  region?: string;
+  kebele?: string;
   campus?: string;
   tuition_share_percent?: number;
   estimated_cost?: number;
@@ -178,7 +180,7 @@ export function generateCostSharingStatement(student: CostSharingStudent) {
 
       // ── Region / Kebele ───────────────────────────────────────────────────
       {
-        text: `    Region: ____________    Kebele: ____________`,
+        text: `    Region: ${student.region || '____________'}    Kebele: ${student.kebele || '____________'}`,
         style: 'fieldValue',
         margin: [0, 0, 0, 8],
       },
