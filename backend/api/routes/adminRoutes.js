@@ -2437,11 +2437,9 @@ router.post('/debt/reconcile', async (req, res) => {
         });
         
         if (latestConfig.config) {
-          console.log(`Using latest config for student ${studentId} (department: ${department}) - academic year ${academicYear} not found`);
           resolved.config = latestConfig.config;
           resolved.source = latestConfig.source;
         } else {
-          console.log(`Skipping student ${studentId} (department: ${department}) - no cost config found`);
           skippedCount += 1;
           continue;
         }
