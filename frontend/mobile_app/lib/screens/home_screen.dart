@@ -302,7 +302,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         color: Colors.green[900],
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -967,7 +967,8 @@ class _HomeScreenState extends State<HomeScreen> {
         (_costBreakdown!['tuitionFullCost'] as num?)?.toDouble() ?? 0;
     final tuitionShare =
         (_costBreakdown!['tuitionStudentShare'] as num?)?.toDouble() ?? 0;
-    final boarding = (_costBreakdown!['boardingCost'] as num?)?.toDouble() ?? 0;
+    final boarding =
+        (_costBreakdown!['boardingCost'] as num?)?.toDouble() ?? 0;
     final foodMonthly =
         (_costBreakdown!['foodCostMonthly'] as num?)?.toDouble() ?? 0;
     final foodAnnual =
@@ -1124,8 +1125,14 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             )
           else
-            ..._paymentHistory.map(
-              (p) => _buildPaymentItem(p as Map<String, dynamic>, formatter),
+            ListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: _paymentHistory.length,
+              itemBuilder: (context, index) {
+                final payment = _paymentHistory[index] as Map<String, dynamic>;
+                return _buildPaymentItem(payment, formatter);
+              },
             ),
         ],
       ),
