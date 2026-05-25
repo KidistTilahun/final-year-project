@@ -222,7 +222,11 @@ class _PaymentScreenState extends State<PaymentScreen> with WidgetsBindingObserv
 
     if (source == null) return;
 
-    final file = await picker.pickImage(source: source, imageQuality: 70, maxWidth: 1600);
+    final file = await picker.pickImage(
+      source: source,
+      imageQuality: 60,
+      maxWidth: 1280,
+    );
     if (file == null) return;
 
     final bytes = await file.readAsBytes();
@@ -241,6 +245,13 @@ class _PaymentScreenState extends State<PaymentScreen> with WidgetsBindingObserv
     setState(() {
       _proofImageBase64 = 'data:image/$mime;base64,${base64Encode(bytes)}';
       _proofFileName = file.name;
+    });
+  }
+
+  void _clearProofImage() {
+    setState(() {
+      _proofImageBase64 = null;
+      _proofFileName = null;
     });
   }
 
@@ -604,7 +615,7 @@ class _PaymentScreenState extends State<PaymentScreen> with WidgetsBindingObserv
               if (_selectedMethod == 'BANK_TRANSFER') ...[
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: _selectedBank,
+                  initialValue: _selectedBank,
                   decoration: const InputDecoration(
                     labelText: 'Bank',
                     prefixIcon: Icon(Icons.account_balance),
@@ -679,6 +690,26 @@ class _PaymentScreenState extends State<PaymentScreen> with WidgetsBindingObserv
                       width: double.infinity,
                       fit: BoxFit.cover,
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _isLoading ? null : _pickProofImage,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Replace image'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _isLoading ? null : _clearProofImage,
+                          icon: const Icon(Icons.close),
+                          label: const Text('Remove image'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
                 const SizedBox(height: 16),
