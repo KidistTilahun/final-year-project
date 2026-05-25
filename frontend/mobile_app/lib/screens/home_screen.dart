@@ -71,7 +71,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _checkConnectivity() async {
     final isConnected = await OfflineCacheService.isConnected();
     setState(() => _isOffline = !isConnected);
-    
+
     // If offline, load cached data
     if (_isOffline) {
       await _loadCachedData();
@@ -83,7 +83,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final cachedDebtData = await OfflineCacheService.getCachedDebtData();
       final cachedCostBreakdown = await OfflineCacheService.getCachedCostBreakdown();
       final cachedPaymentHistory = await OfflineCacheService.getCachedPaymentHistory();
-      
+
       if (mounted) {
         setState(() {
           if (cachedDebtData != null) {
@@ -126,7 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadAllStudentData() async {
     // Check connectivity first
     await _checkConnectivity();
-    
+
     // If online, load from API
     if (!_isOffline) {
       await Future.wait([_loadDebtBalance(), _loadStudentStatement(), _refreshNotificationCount()]);
@@ -143,7 +143,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _withdrawalStatus = (_debtData?['withdrawalStatus'] as String?);
           _debtError = null;
         });
-        
+
         // Cache the debt data for offline use
         if (_debtData != null) {
           await OfflineCacheService.cacheDebtData(_debtData!);
@@ -175,7 +175,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _paymentHistory = payments;
         _statementError = null;
       });
-      
+
       // Cache the statement data for offline use
       if (_costBreakdown != null) {
         await OfflineCacheService.cacheCostBreakdown(_costBreakdown!);
@@ -302,7 +302,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         color: Colors.green[900],
                       ),
                     ),
-                  ],
+                  ),
                 ],
               ),
             ),
